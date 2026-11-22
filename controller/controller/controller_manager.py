@@ -16,12 +16,13 @@ from frenet_conversion.frenet_converter import FrenetConverter
 from geometry_msgs.msg import Point
 from nav_msgs.msg import Odometry
 from sensor_msgs.msg import Imu
-from std_msgs.msg import Float32, Bool
+from std_msgs.msg import Float32, Bool, String
 from tf_transformations import euler_from_quaternion, quaternion_from_euler
 from visualization_msgs.msg import Marker, MarkerArray
 
 from controller.combined.src.Controller import Controller
 from controller.ftg.ftg import FTG
+from controller.mpc.configuration import MPC_DEFAULTS, make_config
 
 
 # tunable L1 params (ROS1 controller.cfg / dyn_controller). All consumed by the
@@ -64,7 +65,9 @@ class ControllerManager(Node):
                          automatically_declare_parameters_from_overrides=True)
 
         self.name = "controller_manager"
-        self.loop_rate = 50  # rate in hertz
+        self.loop_rate = int(self._get_param('control_loop_rate_hz', 50))  # rate in hertz
+        if self.loop_rate < 20 or self.loop_rate > 100:
+            raise ValueError('control_loop_rate_hz must be between 20 and 100 Hz')
         self.scan = None
         self._save_requested = False
 
@@ -94,7 +97,23 @@ class ControllerManager(Node):
         self.timer = None
 
         self.use_sim = self._get_param('sim', False)
+        wheelbase_explicit = self.has_parameter('wheelbase')
         self.wheelbase = self._get_param('wheelbase', 0.321)
+        # Startup-only selector: PP (legacy, default) or MPC (integrated speed+steering).
+        self.lateral_controller = self._get_param('lateral_controller', 'PP')
+        if self.lateral_controller not in ('PP', 'MPC'):
+            raise ValueError('lateral_controller must be PP or MPC (startup parameter)')
+        mpc_values = {name: self._get_param(name, value) for name, value in MPC_DEFAULTS.items()}
+        self.pose_to_rear_axle_m = mpc_values['mpc_pose_to_rear_axle_m']
+        self.mpc_cmd_max_lead_mps = float(self._get_param('mpc_cmd_max_lead_mps', 0.5))
+        self.mpc_odom_timeout_s = float(self._get_param('mpc_odom_timeout_s', 0.2))
+        self.last_odom_time = None
+        self.lateral_mpc = None
+        if self.lateral_controller == 'MPC':
+            from controller.mpc.integrated_mpc import IntegratedMPC  # imports OSQP
+            config = make_config(mpc_values, self.wheelbase, wheelbase_explicit, self.loop_rate)
+            self.lateral_mpc = IntegratedMPC(config)
+            self.get_logger().info(f"[{self.name}] Integrated MPC selected: {config}")
         self.measuring = self._get_param('measure', False)
         self.state_machine_rate = self._get_param('state_machine_rate', 40)
 
@@ -132,6 +151,9 @@ class ControllerManager(Node):
         self.drive_pub = self.create_publisher(AckermannDriveStamped, self.publish_topic, 10)
         if self.measuring:
             self.measure_pub = self.create_publisher(Float32, '/controller/latency', 10)
+        if self.lateral_controller == 'MPC':
+            self.mpc_time_pub = self.create_publisher(Float32, '/controller/mpc_elapsed_ms', 10)
+            self.mpc_status_pub = self.create_publisher(String, '/controller/mpc_status', 10)
 
         # FTG controller (params injected from /state_machine/* equivalents)
         self.ftg_controller = FTG(
@@ -212,6 +234,10 @@ class ControllerManager(Node):
             predict_pub=self.predict_pub,
             logger_info=self.get_logger().info,
             logger_warn=self.get_logger().warning,
+            lateral_controller=self.lateral_controller,
+            lateral_mpc=self.lateral_mpc,
+            pose_to_rear_axle_m=self.pose_to_rear_axle_m,
+            mpc_cmd_max_lead_mps=self.mpc_cmd_max_lead_mps,
         )
         self.controller.speed_now = self.speed_now
         self.controller.yaw_rate = self.yaw_rate
@@ -231,6 +257,11 @@ class ControllerManager(Node):
         # L1 params on the manager AND the Controller instance (mirror ROS1 l1_params_cb).
         # This is an on-set-parameters callback (fires BEFORE commit), so it must NOT
         # call set_parameters() itself -> save-back is deferred to the timer.
+        # Controller selection / MPC model parameters are startup-only.
+        for param in params:
+            if (param.name in ('lateral_controller', 'wheelbase', 'control_loop_rate_hz')
+                    or param.name.startswith('mpc_')):
+                return SetParametersResult(successful=False, reason='Lateral/MPC parameters require node restart')
         for param in params:
             name = param.name
             if name in L1_PARAMS:
@@ -293,6 +324,7 @@ class ControllerManager(Node):
             self.get_logger().error(f"failed to save controller params: {e}")
 
     def odom_cb(self, data: Odometry):
+        self.last_odom_time = self.get_clock().now()
         self.speed_now = data.twist.twist.linear.x
         self.speed_now_y = data.twist.twist.linear.y
         # car pose: formerly a separate /car_state/pose (PoseStamped); read it
@@ -407,13 +439,36 @@ class ControllerManager(Node):
         else:
             speed, steering_angle = self.ftg_cycle()
 
+        if self.lateral_controller == 'MPC':
+            speed, acceleration = self.mpc_output_guard(speed, acceleration)
+
         ack_msg = self.create_ack_msg(speed, acceleration, jerk, steering_angle)
         self.drive_pub.publish(ack_msg)
+        if self.lateral_controller == 'MPC':
+            self.controller.record_applied_steering(steering_angle)
         if self.measuring:
             end = time.perf_counter()
             msg = Float32()
             msg.data = float(1/(end-start))
             self.measure_pub.publish(msg)
+
+    def mpc_output_guard(self, speed, acceleration):
+        """MPC mode only: stop on stale odom, publish solver status, and restart the
+        integrated speed setpoint whenever anything other than a solved MPC
+        command (FTG, waypoint-loss stop, STOP request) drives the car."""
+        odom_age = (float('inf') if self.last_odom_time is None
+                    else (self.get_clock().now() - self.last_odom_time).nanoseconds / 1e9)
+        if odom_age > self.mpc_odom_timeout_s:
+            self.get_logger().error(f"[{self.name}] [MPC] odom stale ({odom_age:.2f}s). STOPPING!!",
+                                    throttle_duration_sec=0.5)
+            speed, acceleration = 0.0, 0.0
+        result = self.controller.mpc_result
+        if self.state == "FTGONLY" or speed <= 0.0:
+            self.controller.reset_mpc_speed_command()
+        if result is not None and self.state != "FTGONLY":
+            self.mpc_time_pub.publish(Float32(data=float(1000 * result.elapsed_s)))
+            self.mpc_status_pub.publish(String(data=str(result.status)))
+        return speed, acceleration
 
     def mapping_loop(self):
         if self.scan is None:

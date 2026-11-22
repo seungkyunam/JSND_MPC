@@ -68,6 +68,10 @@ class Controller:
                 predict_pub=None,
                 logger_info=logging.info,
                 logger_warn=logging.warning,
+                lateral_controller="PP",
+                lateral_mpc=None,
+                pose_to_rear_axle_m=0.0,
+                mpc_cmd_max_lead_mps=0.5,
             ):
 
         # Parameters from manager
@@ -147,7 +151,96 @@ class Controller:
         self.future_lat_e_norm = 0.0
         self.boost_mode = False
 
+        # ---- Integrated (speed + steering) MPC, selected at startup only ----
+        if lateral_controller not in ("PP", "MPC"):
+            raise ValueError("lateral_controller must be PP or MPC")
+        if lateral_controller == "MPC" and lateral_mpc is None:
+            raise ValueError("MPC selected without a configured solver")
+        self.lateral_controller = lateral_controller
+        self.lateral_mpc = lateral_mpc
+        self.pose_to_rear_axle_m = pose_to_rear_axle_m
+        self.mpc_cmd_max_lead_mps = float(mpc_cmd_max_lead_mps)
+        self.mpc_result = None
+        self._mpc_last_status = None
+        self.mpc_speed_cmd = None  # VESC speed setpoint integrated from MPC acceleration
+
+    # ============================ Integrated MPC ============================
+    STANDSTILL_NOISE_MPS = 0.02
+
+    def reset_mpc_speed_command(self):
+        """Next MPC command restarts from the measured speed (stop, FTG, input loss)."""
+        self.mpc_speed_cmd = None
+
+    def record_applied_steering(self, steering):
+        """Manager feedback of the steering actually published (FTG / input-loss stop)."""
+        if self.lateral_controller == "MPC" and np.isfinite(steering):
+            limit = self.lateral_mpc.config.max_steer
+            self.curr_steering_angle = float(np.clip(steering, -limit, limit))
+            self.current_steer_command = self.curr_steering_angle
+
+    def _report_mpc_result(self):
+        if self.mpc_result.status != self._mpc_last_status:
+            if self.mpc_result.success:
+                self.logger_info("[MPC] tracking local path")
+            else:
+                self.logger_warn(f"[MPC] STOP requested: {self.mpc_result.status}")
+            self._mpc_last_status = self.mpc_result.status
+
+    def _mpc_speed_command(self, result, measured):
+        """Convert the MPC acceleration into the VESC speed setpoint.
+
+        The solver keeps using the measured odom speed as feedback. The setpoint,
+        however, is integrated from the previous setpoint: v_cmd += a*dt. Using
+        v_meas + a*dt (the solver's own first prediction) never leaves standstill,
+        because 0 + 1.5*0.025 = 0.04 m/s (~170 ERPM) keeps the wheels still.
+        Bounds: never above the speed the MPC plan itself reaches in its horizon
+        (already within the profile/curvature/max_speed caps), never more than
+        mpc_cmd_max_lead_mps above the measured speed (anti-windup), never < 0.
+        """
+        if not result.success:
+            self.reset_mpc_speed_command()
+            return 0.0
+        base = measured if self.mpc_speed_cmd is None else self.mpc_speed_cmd
+        command = base + result.acceleration * self.lateral_mpc.config.dt
+        upper = min(float(np.max(result.predicted[:, 3])), measured + self.mpc_cmd_max_lead_mps,
+                    self.lateral_mpc.config.max_speed)  # hard cap: remove solver tolerance
+        self.mpc_speed_cmd = float(np.clip(command, 0.0, max(0.0, upper)))
+        return self.mpc_speed_cmd
+
+    def integrated_loop(self, state, position, waypoints, speed):
+        # Entire PP speed/steering preprocessing is bypassed. Unsupported behavior
+        # states stop rather than silently losing opponent-following safeguards.
+        measured = 0.0
+        try:
+            position = np.asarray(position, dtype=float)
+            waypoints = np.asarray(waypoints, dtype=float)
+            if position.shape != (1, 3):
+                raise ValueError('invalid pose shape')
+            measured = float(speed)
+            if not np.isfinite(measured) or measured < -self.STANDSTILL_NOISE_MPS:
+                raise ValueError('invalid_or_reverse_speed')
+            measured = max(0.0, measured)  # clamp only standstill odom jitter
+            rear = position[0].copy()
+            rear[:2] += self.pose_to_rear_axle_m * np.array([np.cos(rear[2]), np.sin(rear[2])])
+            if state not in ('GB_TRACK', 'START', 'OVERTAKE', 'RECOVERY'):
+                result = self.lateral_mpc.reject('unsupported_behavior:'+str(state), self.curr_steering_angle)
+            else:
+                result = self.lateral_mpc.solve(np.r_[rear, measured], waypoints, self.curr_steering_angle)
+        except (ValueError, IndexError, TypeError):
+            rear = np.zeros(3)
+            result = self.lateral_mpc.reject('invalid_local_control_input', self.curr_steering_angle)
+        self.mpc_result = result
+        self._report_mpc_result()
+        self.record_applied_steering(result.steering)
+        speed_cmd = self._mpc_speed_command(result, measured)
+        point = result.reference[-1, :2] if result.success else rear[:2]
+        nearest = int(np.argmin(np.linalg.norm(waypoints[:, :2]-rear[:2], axis=1))) if result.success else 0
+        return (speed_cmd, result.acceleration, 0., result.steering,
+                point, float(np.linalg.norm(point-rear[:2])), nearest, 0., rear.reshape(1, 3))
+
     def main_loop(self, state, position_in_map, waypoint_array_in_map, speed_now, opponent, position_in_map_frenet, acc_now, track_length):
+        if self.lateral_controller == "MPC":
+            return self.integrated_loop(state, position_in_map, waypoint_array_in_map, speed_now)
         # Updating parameters from manager
         self.state = state
         self.position_in_map = position_in_map
