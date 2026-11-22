@@ -5,7 +5,7 @@ from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import Joy, LaserScan
 from nav_msgs.msg import Odometry
-from std_msgs.msg import Bool
+from std_msgs.msg import Bool, String
 from ackermann_msgs.msg import AckermannDriveStamped
 from copy import deepcopy
 
@@ -83,6 +83,9 @@ class SimpleMuxNode(Node):
             self.create_subscription(Odometry,  odom_topic, self._odom_cb, 10)
 
         self.drive_pub = self.create_publisher(AckermannDriveStamped, out_topic, 10)
+        # Selected source (none/autodrive/humandrive) for the MPC controller: it holds
+        # its speed command at 0 unless autodrive is selected. Pure status, no control.
+        self.host_pub = self.create_publisher(String, '/simple_mux/active_host', 10)
         self.create_timer(1.0 / p('rate_hz'), self._loop)
 
     def _scan_cb(self, msg): self.scan = msg
@@ -103,6 +106,7 @@ class SimpleMuxNode(Node):
     def _loop(self):
         zero = AckermannDriveStamped()
         zero.header.stamp = self.get_clock().now().to_msg()
+        self.host_pub.publish(String(data=self.current_host or 'none'))
 
         if self.current_host is None:
             return

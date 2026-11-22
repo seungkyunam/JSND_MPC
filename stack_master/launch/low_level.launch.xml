@@ -7,6 +7,7 @@
   <let name="config_dir" value="$(find-pkg-share stack_master)/config/CAR" unless="$(var sim)"/>
   <arg name="vehicle_config" default="$(var config_dir)/vehicle_config.yaml"/>
   <arg name="use_estop"      default="false"               description="Use emergency stop (true) or not (false)"/>
+  <arg name="cmd_freshness"  default="0.25"                description="simple_mux: autodrive/humandrive command older than this [s] -> zero output (node default 1.0)"/>
   <!-- virtual_perception (scan_overlay + virtual opponent + static obstacles).
        Defaults ON in sim (preserves prior behavior), OFF on the real car; toggle
        with virtual:=true (e.g. to overlay a virtual opponent onto the real LiDAR). -->
@@ -119,6 +120,7 @@
     <param name="joy_topic"     value="$(var joy_topic)"/>
     <param name="joy_max_speed" value="$(var joy_max_speed)" type="float"/>
     <param name="use_estop" value="$(var use_estop)"/>
+    <param name="joy_freshness_threshold" value="$(var cmd_freshness)" type="float"/>
     <param name="sim" value="$(var sim)"/>
     <!-- use_keyboard defaults False (joy); the pitwall panel flips it at runtime via
          /ego/use_keyboard. keyboard_joy still publishes /joy_keyboard in sim regardless. -->
