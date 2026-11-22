@@ -1,0 +1,6 @@
+image: test_0.png
+resolution: 0.050000
+origin: [-3.382571, -1.999886, 0.0]
+negate: 0
+occupied_thresh: 0.65
+free_thresh: 0.196

@@ -37,6 +37,9 @@
        description="Forwarded to base_system: run lap_analyser's relocalizer node (pf only), which re-seeds the particle filter at the nearest global-waypoint pose every relocalize_every_n_laps completed laps. No-op under cartographer/kiss/sim. Pass auto_relocalize:=false to disable it entirely (e.g. while diagnosing a bad pose jump after a fast corner)."/>
   <arg name="relocalize_every_n_laps" default="3"
        description="Forwarded to base_system: completed laps between automatic pf re-seeds. Ignored when auto_relocalize:=false."/>
+  <arg name="launch_joy" default="true"
+       description="Start joy_node (/joy) on the real car (never in sim). Pass launch_joy:=false if it already runs elsewhere."/>
+  <arg name="joy_device_id" default="0" description="joy_node device_id (/dev/input/jsN)"/>
   <!-- sim -> SIM config (racecar_f110.ini + veh_dyn_info); real hardware -> CAR. Folder name == racecar_version. -->
   <let name="racecar_version" value="SIM" if="$(var sim)"/>
   <let name="racecar_version" value="CAR" unless="$(var sim)"/>
@@ -58,6 +61,13 @@
     <arg name="auto_relocalize"         value="$(var auto_relocalize)"/>
     <arg name="relocalize_every_n_laps" value="$(var relocalize_every_n_laps)"/>
   </include>
+
+  <!-- ===== Joystick driver -> /joy (real car only; simple_mux reads it for human drive / autodrive arming) ===== -->
+  <group unless="$(var sim)">
+    <node pkg="joy" exec="joy_node" name="joy_node" output="screen" if="$(var launch_joy)">
+      <param name="device_id" value="$(var joy_device_id)" type="int"/>
+    </node>
+  </group>
 
   <!-- ===== Perception: LiDAR obstacle detection (C++) + tracking (Python) =====
        detect publishes /detect/raw_obstacles (Frenet filled at the source);

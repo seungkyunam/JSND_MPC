@@ -1,0 +1,711 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Car Control Panel</title>
+<style>
+  :root {
+    --bg: #f4f5f7; --card: #ffffff; --fg: #1b1d21; --muted: #6b7280; --line: #e3e5e9;
+    --accent: #2563eb; --accent-fg: #fff; --ok: #16a34a; --warn: #d97706; --bad: #dc2626;
+    --log-bg: #0f1115; --log-fg: #d6dae0;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #0f1115; --card: #181b21; --fg: #e6e8eb; --muted: #9aa1ab; --line: #2a2e36;
+            --accent: #3b82f6; --log-bg: #0a0c10; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg);
+         font: 15px/1.5 system-ui, -apple-system, "Segoe UI", "Noto Sans KR", sans-serif; }
+  header { position: sticky; top: 0; z-index: 5; background: var(--card); border-bottom: 1px solid var(--line);
+           padding: 12px 16px; display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
+  header h1 { font-size: 17px; margin: 0 8px 0 0; }
+  .mapbox { display: flex; gap: 8px; align-items: center; flex: 1; min-width: 260px; }
+  .mapbox label { color: var(--muted); font-size: 13px; white-space: nowrap; }
+  input[type=text], select { font: inherit; color: var(--fg); background: var(--bg); border: 1px solid var(--line);
+         border-radius: 8px; padding: 8px 10px; min-width: 0; }
+  .mapbox input { flex: 1; max-width: 320px; }
+  .status { display: flex; align-items: center; gap: 8px; font-size: 14px; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--muted); }
+  .dot.run { background: var(--ok); box-shadow: 0 0 0 4px color-mix(in srgb, var(--ok) 25%, transparent); }
+  .dot.err { background: var(--bad); }
+  main { max-width: 1200px; margin: 0 auto; padding: 16px; display: grid; gap: 16px;
+         grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 16px;
+          display: flex; flex-direction: column; gap: 12px; }
+  .card h2 { font-size: 16px; margin: 0; display: flex; align-items: center; gap: 8px; }
+  .card h2 .n { display: inline-grid; place-items: center; width: 22px; height: 22px; border-radius: 50%;
+                background: var(--accent); color: var(--accent-fg); font-size: 12px; }
+  .card p { margin: 0; color: var(--muted); font-size: 13px; }
+  .opts { display: flex; flex-wrap: wrap; gap: 8px 14px; font-size: 13px; color: var(--muted); align-items: center; }
+  .opts input[type=text] { width: 70px; padding: 5px 8px; }
+  .opts select { padding: 5px 8px; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; }
+  button { font: inherit; font-weight: 600; border: 0; border-radius: 10px; padding: 12px 16px; cursor: pointer;
+           background: var(--accent); color: var(--accent-fg); flex: 1; min-width: 120px; }
+  button.secondary { background: transparent; color: var(--fg); border: 1px solid var(--line); }
+  button.stop { background: var(--bad); }
+  button.save { background: var(--ok); }
+  button:disabled { opacity: .4; cursor: not-allowed; }
+  .wide { grid-column: 1 / -1; }
+  .files { display: grid; gap: 10px; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); }
+  .file { border: 1px solid var(--line); border-radius: 10px; overflow: hidden; display: flex; flex-direction: column; }
+  .file .thumb { background: repeating-conic-gradient(#8882 0 25%, transparent 0 50%) 0 0 / 16px 16px;
+                 height: 160px; display: grid; place-items: center; cursor: zoom-in; }
+  .file img { max-width: 100%; max-height: 160px; image-rendering: pixelated; }
+  .file .meta { padding: 8px 10px; font-size: 12px; color: var(--muted); }
+  .file .meta b { color: var(--fg); font-size: 13px; word-break: break-all; }
+  .file .row { padding: 0 10px 10px; }
+  .file button { padding: 8px 10px; min-width: 0; font-size: 13px; }
+  .tags { display: flex; gap: 6px; flex-wrap: wrap; }
+  .tag { font-size: 12px; padding: 2px 8px; border-radius: 99px; border: 1px solid var(--line); color: var(--muted); }
+  .tag.yes { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 50%, transparent); }
+  pre#log { margin: 0; background: var(--log-bg); color: var(--log-fg); border-radius: 10px; padding: 12px;
+            height: 360px; overflow: auto; font: 12px/1.45 ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+            white-space: pre-wrap; word-break: break-all; }
+  .loghead { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+  .loghead label { font-size: 13px; color: var(--muted); }
+  .cmd { font: 12px ui-monospace, Menlo, Consolas, monospace; color: var(--muted); word-break: break-all; }
+  #toast { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); max-width: calc(100% - 32px);
+           background: var(--fg); color: var(--bg); padding: 10px 16px; border-radius: 10px; font-size: 14px;
+           opacity: 0; pointer-events: none; transition: opacity .2s; z-index: 10; }
+  #toast.show { opacity: 1; }
+  #toast.err { background: var(--bad); color: #fff; }
+  dialog { border: 0; border-radius: 12px; padding: 0; max-width: 95vw; max-height: 95vh; background: var(--card); }
+  dialog img { display: block; max-width: 95vw; max-height: 90vh; image-rendering: pixelated; }
+  dialog::backdrop { background: #000a; }
+  .empty { color: var(--muted); font-size: 14px; padding: 8px 0; }
+  .gallery { display: grid; gap: 10px; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); }
+  .mcard { border: 1px solid var(--line); border-radius: 10px; overflow: hidden; cursor: pointer; background: var(--card);
+           display: flex; flex-direction: column; transition: border-color .15s; }
+  .mcard:hover { border-color: var(--accent); }
+  .mcard.sel { border: 2px solid var(--accent); }
+  .mcard .thumb { height: 120px; display: grid; place-items: center; color: var(--muted); font-size: 13px;
+                  background: repeating-conic-gradient(#8882 0 25%, transparent 0 50%) 0 0 / 16px 16px; }
+  .mcard .thumb img { max-width: 100%; max-height: 120px; image-rendering: pixelated; }
+  .mcard .meta { padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; }
+  .mcard .meta b { font-size: 14px; word-break: break-all; }
+  .mcard .tag { font-size: 11px; padding: 1px 6px; }
+  .mcard.empty-map { opacity: .55; }
+  .newmap { display: flex; flex-direction: column; gap: 6px; }
+  .newmap label { font-size: 13px; color: var(--muted); }
+  #newMapMsg.bad { color: var(--bad); } #newMapMsg.warn { color: var(--warn); } #newMapMsg.good { color: var(--ok); }
+  .livebar { border: 1px solid var(--ok); background: color-mix(in srgb, var(--ok) 12%, transparent);
+             color: var(--fg); border-radius: 10px; padding: 8px 12px; font-size: 13px; }
+  .livebar b { color: var(--ok); }
+  .ywrap { max-height: 520px; overflow: auto; border: 1px solid var(--line); border-radius: 10px; }
+  #yTable { width: 100%; border-collapse: collapse; font-size: 13px; }
+  #yTable td { padding: 6px 10px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+  #yTable tr.sec td { background: var(--bg); color: var(--muted); font: 12px ui-monospace, Menlo, Consolas, monospace;
+                      position: sticky; top: 0; z-index: 1; }
+  #yTable td.k { font-family: ui-monospace, Menlo, Consolas, monospace; white-space: nowrap; width: 1%; }
+  #yTable td.v { width: 1%; }
+  #yTable td.v input, #yTable td.v select { width: 170px; padding: 5px 8px; font: 13px ui-monospace, Menlo, Consolas, monospace; }
+  #yTable td.v input.list { width: 260px; }
+  #yTable td.c { color: var(--muted); font-size: 12px; }
+  #yTable tr.chg td { background: color-mix(in srgb, var(--warn) 14%, transparent); }
+  #yTable tr.chg td.k::after { content: ' ●'; color: var(--warn); }
+  #yTable .old { color: var(--muted); font-size: 11px; margin-left: 6px; text-decoration: line-through; }
+  .seg { display: flex; gap: 0; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+  .seg .tab { border-radius: 0; background: transparent; color: var(--muted); padding: 8px 12px; min-width: 0; font-size: 13px; }
+  .seg .tab.on { background: var(--accent); color: var(--accent-fg); }
+  .secwrap { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 14px; }
+  @media (max-width: 760px) { .secwrap { grid-template-columns: 1fr; } }
+  #cv { width: 100%; height: 460px; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; cursor: crosshair; }
+  .secside { display: flex; flex-direction: column; gap: 10px; }
+  .secside input[type=range] { width: 100%; }
+  .chip { cursor: pointer; }
+  .chip:hover { border-color: var(--bad); color: var(--bad); }
+  #seclist { max-height: 160px; overflow: auto; line-height: 1.7; }
+</style>
+</head>
+<body>
+<header>
+  <h1>🏎️ Car Control Panel</h1>
+  <div class="mapbox">
+    <label for="map">작업할 맵</label>
+    <input id="map" type="text" list="maplist" placeholder="예: 11_18_2" autocomplete="off">
+    <datalist id="maplist"></datalist>
+  </div>
+  <div class="status"><span id="dot" class="dot"></span><span id="stat">대기 중</span></div>
+</header>
+
+<main>
+  <section class="card wide">
+    <div class="loghead">
+      <h2>🗺️ 저장된 맵 <span id="mapCount" class="cmd"></span></h2>
+      <button id="btnRefresh2" class="secondary" style="flex:0 0 auto">새로고침</button>
+    </div>
+    <p>카드를 누르면 그 맵이 선택됩니다. 10초마다 자동 갱신 — 매핑 중 <b>맵 저장</b>을 누르면 여기에 새 맵이 나타납니다.</p>
+    <div id="gallery" class="gallery"></div>
+  </section>
+
+  <section class="card">
+    <h2><span class="n">1</span>매핑</h2>
+    <p>joy 포함 실행. LT 누르면 전진, 오른쪽 스틱으로 조향. 다 돌면 <b>맵 저장</b>을 누르세요 (RViz 2D Goal Pose와 같음).</p>
+    <div class="newmap">
+      <label for="newMap">새 맵 이름</label>
+      <div class="row" style="flex-wrap:nowrap">
+        <input id="newMap" type="text" placeholder="예: 11_18_2" autocomplete="off" style="flex:1">
+        <button id="btnAutoName" class="secondary" style="flex:0 0 auto;min-width:0;padding:8px 12px">자동</button>
+      </div>
+      <span id="newMapMsg" class="cmd"></span>
+    </div>
+    <div class="opts"><label>속도 (m/s) <input id="o_speed" type="text" value="1.0"></label></div>
+    <div class="row">
+      <button data-job="mapping">매핑 시작</button>
+      <button id="btnSave" class="save" disabled>맵 저장</button>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2><span class="n">2</span>맵 정리</h2>
+    <p>매핑한 지도에서 회색 부분과 튀어나온 레이저 자국을 지우고 <b>트랙(흰색)</b>만 남깁니다. 레이스라인 생성 전에 하세요. 원본은 <code>&lt;맵&gt;_raw.png</code>로 한 번만 보관되고, 매번 원본에서 다시 정리하므로 여러 번 해도 됩니다.</p>
+    <div class="opts">
+      <label title="경계를 얼마나 매끄럽게 할지 (0=끔)">smooth <input id="o_smooth" type="text" value="2"></label>
+      <label title="이 크기(m²)보다 작은 구멍은 메움">min-hole (m²) <input id="o_minhole" type="text" value="0.5"></label>
+      <label title="이 값보다 밝은 픽셀만 트랙으로 봄 (0~255)">free-thresh <input id="o_free" type="text" value="205"></label>
+      <label title="정리 전 작은 틈 메우기 반경 px (0=끔)">close <input id="o_close" type="text" value="1"></label>
+    </div>
+    <div class="row">
+      <button data-job="clean" data-dry="true" class="secondary">미리보기만</button>
+      <button data-job="clean" data-dry="false">맵 정리 적용</button>
+    </div>
+    <p class="cmd">smooth↑ 경계가 더 매끄러움 · min-hole↑ 더 큰 구멍까지 메움 · free-thresh↓ 더 어두운 픽셀도 트랙으로 봄</p>
+  </section>
+
+  <section class="card">
+    <h2><span class="n">3</span>레이스라인 생성</h2>
+    <p>선택한 맵의 png + yaml로 global_waypoints.json 생성. 창 없이 돌고 끝나면 자동 종료됩니다. 섹터는 아래 <b>5 섹터 나누기</b>에서 정하세요.</p>
+    <div class="opts">
+      <label>reverse <select id="o_reverse"><option>false</option><option>true</option></select></label>
+      <label>mintime <select id="o_mintime"><option>false</option><option>true</option></select></label>
+    </div>
+    <div class="row">
+      <button data-job="generator">레이스라인 생성</button>
+      <button data-job="build" class="secondary">빌드</button>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2><span class="n">4</span>레이스 (실차)</h2>
+    <p>race.launch.xml sim:=false, joy 포함.</p>
+    <div class="opts">
+      <label>localization <select id="o_loc"><option>pf</option><option>cartographer</option><option>kiss</option></select></label>
+      <label title="상대차 궤적 예측 (CPU 코어 0.6개 사용). 상대차 없는 타임트라이얼이면 false">gp_predictor <select id="o_gp"><option>false</option><option>true</option></select></label>
+    </div>
+    <div class="row"><button data-job="race">레이스 시작</button></div>
+  </section>
+
+  <section class="card wide">
+    <div class="loghead">
+      <h2>실행 상태 · 로그</h2>
+      <div class="row" style="flex:0 0 auto;align-items:center">
+        <label><input id="follow" type="checkbox" checked> 자동 스크롤</label>
+        <button id="btnStop" class="stop" style="flex:0 0 auto" disabled>■ 정지</button>
+      </div>
+    </div>
+    <div id="cmd" class="cmd"></div>
+    <pre id="log"></pre>
+  </section>
+
+  <section class="card wide" id="secCard">
+    <div class="loghead">
+      <h2><span class="n">5</span>레이스라인 확인 · 섹터 나누기</h2>
+      <button id="btnRl" class="secondary" style="flex:0 0 auto">불러오기</button>
+    </div>
+    <p>트랙 위 레이스라인을 클릭하거나 슬라이더로 위치를 고른 뒤 <b>지점 추가</b>. 점 사이가 한 섹터입니다 (0과 끝은 자동). 섹터 범위가 그대로인 곳은 기존 튜닝값(scaling, ot_flag)이 유지됩니다.</p>
+    <div class="row" style="flex:0 0 auto">
+      <div class="seg">
+        <button id="tabSpeed" class="tab on">속도 섹터 (speed_scaling)</button>
+        <button id="tabOt" class="tab">추월 섹터 (ot_sectors)</button>
+      </div>
+      <span id="rlInfo" class="cmd" style="align-self:center"></span>
+    </div>
+    <div class="secwrap">
+      <canvas id="cv"></canvas>
+      <div class="secside">
+        <label class="cmd">위치 (wpnt 인덱스) <b id="idxv">0</b> · s=<b id="sv">0</b> m · v=<b id="vv">0</b> m/s</label>
+        <input id="sl" type="range" min="0" max="0" value="0">
+        <div class="row"><button id="btnAdd">지점 추가</button><button id="btnUndo" class="secondary">마지막 삭제</button></div>
+        <div id="chips" class="tags"></div>
+        <div id="seclist" class="cmd"></div>
+        <div class="row">
+          <button id="btnReset" class="secondary">저장된 값으로</button>
+          <button id="btnSaveSec" class="save">저장</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="card wide">
+    <div class="loghead">
+      <h2><span class="n">6</span>PNG 받기 · 보내기</h2>
+      <button id="btnRefresh" class="secondary" style="flex:0 0 auto">새로고침</button>
+    </div>
+    <p>받기 = 차 → 노트북 다운로드. 보내기 = 노트북 파일로 차의 같은 파일을 교체 (기존 파일은 <code>backup/</code>에 자동 보관). 이미지 크기는 바꾸지 마세요.</p>
+    <div id="mapinfo" class="tags"></div>
+    <div id="files" class="files"></div>
+  </section>
+  <section class="card wide">
+    <div class="loghead">
+      <h2><span class="n">7</span>YAML 파라미터 수정</h2>
+      <button id="btnYReload" class="secondary" style="flex:0 0 auto">다시 불러오기</button>
+    </div>
+    <p>값만 바꾸고 <b>주석과 줄 배치는 그대로</b> 둡니다. 저장할 때마다 이전 파일이 백업됩니다. 바꾼 값은 <b>다음에 launch를 시작할 때</b> 적용돼요 (실행 중이면 정지 후 다시 시작).</p>
+    <div class="row" style="align-items:center">
+      <select id="yFile" style="flex:2;min-width:220px"></select>
+      <input id="yFilter" type="text" placeholder="🔍 파라미터 검색 (예: speed, KP)" style="flex:1;min-width:180px">
+    </div>
+    <div id="yInfo" class="cmd"></div>
+    <div id="yLive" class="livebar" hidden></div>
+    <div class="ywrap"><table id="yTable"></table></div>
+    <div class="row">
+      <button id="btnYRevert" class="secondary" disabled>되돌리기</button>
+      <button id="btnYSave" class="save" disabled>저장</button>
+    </div>
+  </section>
+</main>
+
+<input id="picker" type="file" accept="image/png" hidden>
+<dialog id="zoom"><img alt=""></dialog>
+<div id="toast"></div>
+
+<script>
+const $ = (s) => document.querySelector(s);
+let maps = [], seq = 0, job = null, uploadTarget = null, lastStarted = null;
+
+function toast(msg, err) {
+  const t = $('#toast'); t.textContent = msg; t.className = 'show' + (err ? ' err' : '');
+  clearTimeout(t._h); t._h = setTimeout(() => t.className = '', err ? 6000 : 3000);
+}
+async function api(method, url, body, raw) {
+  const opt = { method };
+  if (raw) { opt.body = body; opt.headers = { 'Content-Type': 'image/png' }; }
+  else if (body !== undefined) { opt.body = JSON.stringify(body); opt.headers = { 'Content-Type': 'application/json' }; }
+  const r = await fetch(url, opt);
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) { const e = new Error(j.error || r.statusText); e.status = r.status; throw e; }
+  return j;
+}
+const mapName = () => $('#map').value.trim();
+const fmtSize = (b) => b > 1048576 ? (b / 1048576).toFixed(1) + ' MB' : (b / 1024).toFixed(1) + ' KB';
+const fmtTime = (t) => new Date(t * 1000).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+
+try { $('#map').value = localStorage.getItem('panel.map') || ''; } catch (e) {}
+$('#map').addEventListener('input', () => { try { localStorage.setItem('panel.map', mapName()); } catch (e) {} renderFiles(); if (typeof renderGallery === 'function') renderGallery(); });
+
+async function loadMaps() {
+  try {
+    maps = (await api('GET', '/api/maps')).maps;
+    $('#maplist').innerHTML = maps.map(m => `<option value="${m.name}">`).join('');
+    if (!mapName() && maps.length) $('#map').value = maps[0].name;
+    renderFiles(); renderGallery(); checkNewMap();
+  } catch (e) { toast('맵 목록 실패: ' + e.message, true); }
+}
+
+let filesKey = '';
+function renderFiles() {
+  const m = maps.find(x => x.name === mapName());
+  const fk = mapName() + '|' + JSON.stringify(m || null);
+  if (fk === filesKey) return;
+  filesKey = fk;
+  const box = $('#files'), info = $('#mapinfo');
+  if (!m) {
+    info.innerHTML = '';
+    box.innerHTML = `<div class="empty">${mapName() ? `maps/${mapName()} 폴더가 없습니다 (매핑으로 새로 만들 수 있음)` : '맵 이름을 선택하세요'}</div>`;
+    return;
+  }
+  info.innerHTML = `<span class="tag ${m.has_yaml ? 'yes' : ''}">yaml ${m.has_yaml ? '✓' : '✗'}</span>
+    <span class="tag ${m.has_raceline ? 'yes' : ''}">레이스라인 ${m.has_raceline ? '✓' : '✗'}</span>
+    <span class="tag">수정 ${fmtTime(m.mtime)}</span>`;
+  if (!m.pngs.length) { box.innerHTML = '<div class="empty">PNG 파일이 없습니다</div>'; return; }
+  const base = `/api/maps/${encodeURIComponent(m.name)}/file/`;
+  box.innerHTML = m.pngs.map(f => `
+    <div class="file">
+      <div class="thumb" data-zoom="${base + encodeURIComponent(f.name)}?t=${f.mtime}">
+        <img src="${base + encodeURIComponent(f.name)}?t=${f.mtime}" alt="${f.name}" loading="lazy"></div>
+      <div class="meta"><b>${f.name}</b><br>${f.dims ? f.dims[0] + '×' + f.dims[1] + ' px · ' : ''}${fmtSize(f.size)} · ${fmtTime(f.mtime)}</div>
+      <div class="row">
+        <button class="secondary" data-dl="${f.name}">⬇ 받기</button>
+        <button data-up="${f.name}">⬆ 보내기</button>
+      </div>
+    </div>`).join('');
+}
+
+$('#files').addEventListener('click', (ev) => {
+  const z = ev.target.closest('[data-zoom]'), dl = ev.target.closest('[data-dl]'), up = ev.target.closest('[data-up]');
+  const base = `/api/maps/${encodeURIComponent(mapName())}/file/`;
+  if (z) { $('#zoom img').src = z.dataset.zoom; $('#zoom').showModal(); }
+  if (dl) { const a = document.createElement('a'); a.href = base + encodeURIComponent(dl.dataset.dl) + '?download=1'; a.download = dl.dataset.dl; a.click(); }
+  if (up) { uploadTarget = { map: mapName(), name: up.dataset.up }; $('#picker').value = ''; $('#picker').click(); }
+});
+$('#zoom').addEventListener('click', () => $('#zoom').close());
+
+$('#picker').addEventListener('change', async () => {
+  const file = $('#picker').files[0];
+  if (!file || !uploadTarget) return;
+  const { map, name } = uploadTarget;
+  if (!confirm(`노트북 파일 "${file.name}"으로\n차의 maps/${map}/${name} 를 교체할까요?\n(기존 파일은 backup/에 보관)`)) return;
+  const url = `/api/maps/${encodeURIComponent(map)}/file/${encodeURIComponent(name)}`;
+  try {
+    const r = await api('PUT', url, file, true);
+    toast(`보내기 완료: ${name}` + (r.backup ? ` (백업: ${r.backup})` : ''));
+  } catch (e) {
+    if (e.status === 409 && confirm(e.message + '\n\n그래도 교체할까요?')) {
+      try { await api('PUT', url + '?force=1', file, true); toast('보내기 완료 (크기 변경됨): ' + name); }
+      catch (e2) { toast('보내기 실패: ' + e2.message, true); }
+    } else if (e.status !== 409) toast('보내기 실패: ' + e.message, true);
+  }
+  loadMaps();
+});
+
+document.querySelectorAll('button[data-job]').forEach(b => b.addEventListener('click', async () => {
+  const j = b.dataset.job, map = j === 'mapping' ? $('#newMap').value.trim() : mapName();
+  if (!map) return toast(j === 'mapping' ? '새 맵 이름을 입력하세요 (자동 버튼을 눌러도 됩니다)' : '위에서 맵을 선택하세요', true);
+  if (j === 'mapping' && !/^[A-Za-z0-9_-]{1,64}$/.test(map)) return toast('맵 이름은 영어, 숫자, _, - 만 쓸 수 있어요', true);
+  const opts = j === 'mapping' ? { mapping_speed: $('#o_speed').value.trim() }
+             : j === 'generator' ? { reverse: $('#o_reverse').value, enable_mintime: $('#o_mintime').value }
+             : j === 'clean' ? { smooth: $('#o_smooth').value.trim(), min_hole: $('#o_minhole').value.trim(),
+                                 free_thresh: $('#o_free').value.trim(), close: $('#o_close').value.trim(), dry_run: b.dataset.dry }
+             : j === 'build' ? {}
+             : { localization: $('#o_loc').value, gp_predictor: $('#o_gp').value };
+  if (j === 'clean' && b.dataset.dry === 'false' &&
+      !confirm(`maps/${map}/${map}.png 를 정리된 이미지로 바꿀까요?\n(원본은 ${map}_raw.png 에 보관되어 있어 언제든 다시 할 수 있어요)`)) return;
+  if (j === 'mapping' && maps.some(m => m.name === map && m.has_yaml) &&
+      !confirm(`maps/${map} 폴더가 이미 있습니다. 그래도 매핑할까요?\n(pbstream은 자동으로 버전이 붙어 덮어쓰지 않음)`)) return;
+  try {
+    await api('POST', '/api/run', { job: j, map, opts }); toast(b.textContent + ' 실행 · ' + map); poll();
+    if (j === 'mapping') { $('#map').value = map; try { localStorage.setItem('panel.map', map); } catch (e) {} renderFiles(); renderGallery(); }
+  }
+  catch (e) { toast(e.message, true); }
+}));
+
+$('#btnStop').addEventListener('click', async () => {
+  $('#btnStop').disabled = true; $('#stat').textContent = '정지 중…';
+  try { await api('POST', '/api/stop'); toast('정지됨'); } catch (e) { toast(e.message, true); }
+  poll(); loadMaps();
+});
+$('#btnSave').addEventListener('click', async () => {
+  $('#btnSave').disabled = true;
+  try { await api('POST', '/api/save_map'); toast('맵 저장 신호 보냄 — 로그 확인'); }
+  catch (e) { toast(e.message, true); }
+  setTimeout(loadMaps, 8000);
+});
+$('#btnRefresh').addEventListener('click', loadMaps);
+
+let polling = false;
+async function poll() {
+  if (polling) return; polling = true;
+  try {
+    const s = await api('GET', '/api/status?since=' + seq);
+    const log = $('#log');
+    const started = s.job ? s.job.started : null;
+    if (s.reset || started !== lastStarted) log.textContent = '';
+    lastStarted = started;
+    if (s.log.length) {
+      log.textContent += s.log.join('\n') + '\n';
+      if (log.textContent.length > 400000) log.textContent = log.textContent.slice(-300000);
+      if ($('#follow').checked) log.scrollTop = log.scrollHeight;
+    }
+    if (s.seq < seq) log.textContent = s.log.join('\n');
+    seq = s.seq;
+    const wasRunning = job && job.running;
+    job = s.job;
+    const run = !!(job && job.running);
+    $('#dot').className = 'dot' + (run ? ' run' : (job && (job.fail || (job.rc && !job.done)) ? ' err' : ''));
+    $('#stat').textContent = run ? `${job.label} 실행 중${job.map ? ' · ' + job.map : ''}`
+      : !job ? '대기 중' : job.done ? `${job.label} 완료 ✓` : job.fail ? `${job.label} 실패 ✗ — ${job.fail}`
+      : job.job === 'clean' ? (job.rc === 0 ? '맵 정리 완료 ✓ (OK)' : job.rc === 1 ? '맵 정리 끝 ⚠ 경고 있음 — 로그와 미리보기 확인' : `맵 정리 실패 (code ${job.rc})`)
+      : job.job === 'build' ? (job.rc === 0 ? '빌드 완료 ✓' : `빌드 실패 (code ${job.rc})`)
+      : `${job.label} 종료 (code ${job.rc})`;
+    $('#cmd').textContent = job ? job.cmd : '';
+    $('#btnStop').disabled = !run;
+    $('#btnSave').disabled = !(run && job.job === 'mapping');
+    document.querySelectorAll('button[data-job]').forEach(b => b.disabled = run);
+    if (typeof updYButtons === 'function' && yData) updYButtons();
+    if (wasRunning && !run) {
+      loadMaps();
+      if (job.job === 'generator' && !job.fail) setTimeout(() => loadRaceline(false), 500);
+      if (job.job === 'generator' && job.fail) toast(job.fail, true);
+      if (job.job === 'clean' && (job.rc === 0 || job.rc === 1)) {
+        $('#zoom img').src = `/api/maps/${encodeURIComponent(job.map)}/file/${encodeURIComponent(job.map + '_clean_preview.png')}?t=${Date.now()}`;
+        $('#zoom').showModal();
+        toast(job.rc === 0 ? '정리 결과: 왼쪽 원본 | 오른쪽 정리본' : '⚠ 경고가 있어요 — 옵션을 바꿔 다시 해 보세요', job.rc !== 0);
+      }
+    }
+  } catch (e) {
+    $('#dot').className = 'dot err'; $('#stat').textContent = '서버 연결 끊김';
+  }
+  polling = false;
+}
+
+// ------------------------------------------------------------ sector editor
+const SEC_COLORS = ['#2563eb', '#ea580c', '#16a34a', '#9333ea', '#dc2626', '#0891b2', '#ca8a04', '#db2777'];
+let rl = null, rlMap = null, kind = 'speed', pts = { speed: [], ot: [] }, saved = { speed: [], ot: [] }, cur = 0, view = null;
+
+async function loadRaceline(quiet) {
+  const map = mapName();
+  if (!map) return;
+  try {
+    rl = await api('GET', `/api/maps/${encodeURIComponent(map)}/raceline`);
+    rlMap = map;
+    const N = rl.wpnts.length;
+    for (const k of ['speed', 'ot']) {
+      const p = (rl[k] || [0, N]).filter(i => i > 0 && i < N);
+      saved[k] = p.slice(); pts[k] = p.slice();
+    }
+    $('#sl').max = N - 1; $('#sl').value = 0; cur = 0;
+    const len = rl.wpnts[N - 1][2];
+    $('#rlInfo').textContent = `${map} · wpnt ${N}개 · ${len.toFixed(1)} m` + (rl.lap_time ? ` · 예상 랩타임 ${(+rl.lap_time).toFixed(2)} s` : '') + ` · ${fmtTime(rl.mtime)}`;
+    drawSec();
+  } catch (e) {
+    rl = null; rlMap = null; drawSec();
+    $('#rlInfo').textContent = '';
+    if (!quiet) toast(e.message, true);
+  }
+}
+
+function sectorsOf(p, N) { const a = [0, ...[...new Set(p)].sort((x, y) => x - y), N]; const r = [];
+  for (let i = 0; i < a.length - 1; i++) r.push([i === 0 ? a[i] : a[i] + 1, a[i + 1]]); return r; }
+
+function drawSec() {
+  const cv = $('#cv'), dpr = window.devicePixelRatio || 1;
+  const W = cv.clientWidth, H = cv.clientHeight;
+  cv.width = W * dpr; cv.height = H * dpr;
+  const g = cv.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H);
+  const css = getComputedStyle(document.documentElement);
+  if (!rl) {
+    g.fillStyle = css.getPropertyValue('--muted'); g.font = '14px system-ui'; g.textAlign = 'center';
+    g.fillText(mapName() ? '레이스라인이 없습니다 — 2에서 생성 후 불러오기' : '맵을 선택하세요', W / 2, H / 2);
+    $('#chips').innerHTML = ''; $('#seclist').innerHTML = ''; return;
+  }
+  const all = rl.bounds.concat(rl.wpnts.map(w => [w[0], w[1]]));
+  let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+  for (const [x, y] of all) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
+  const pad = 24, sc = Math.min((W - 2 * pad) / (x1 - x0 || 1), (H - 2 * pad) / (y1 - y0 || 1));
+  const ox = (W - sc * (x1 - x0)) / 2, oy = (H - sc * (y1 - y0)) / 2;
+  const P = (x, y) => [ox + (x - x0) * sc, H - (oy + (y - y0) * sc)];
+  view = P;
+  g.fillStyle = css.getPropertyValue('--muted');
+  for (const [x, y] of rl.bounds) { const [a, b] = P(x, y); g.fillRect(a - 1, b - 1, 2, 2); }
+  if (kind === 'ot' && rl.sp.length) {
+    g.strokeStyle = '#9ca3af'; g.setLineDash([4, 4]); g.lineWidth = 1.5; g.beginPath();
+    rl.sp.forEach(([x, y], i) => { const [a, b] = P(x, y); i ? g.lineTo(a, b) : g.moveTo(a, b); }); g.closePath(); g.stroke(); g.setLineDash([]);
+  }
+  const N = rl.wpnts.length, secs = sectorsOf(pts[kind], N);
+  g.lineWidth = 4; g.lineCap = 'round';
+  secs.forEach(([s0, s1], i) => {
+    g.strokeStyle = SEC_COLORS[i % SEC_COLORS.length]; g.beginPath();
+    for (let k = Math.max(0, s0 - 1); k <= Math.min(s1, N - 1); k++) { const [a, b] = P(rl.wpnts[k][0], rl.wpnts[k][1]); k === Math.max(0, s0 - 1) ? g.moveTo(a, b) : g.lineTo(a, b); }
+    g.stroke();
+  });
+  // start arrow
+  const [ax, ay] = P(rl.wpnts[0][0], rl.wpnts[0][1]), [bx, by] = P(rl.wpnts[Math.min(3, N - 1)][0], rl.wpnts[Math.min(3, N - 1)][1]);
+  const ang = Math.atan2(by - ay, bx - ax);
+  g.fillStyle = css.getPropertyValue('--fg'); g.beginPath();
+  g.moveTo(ax + 14 * Math.cos(ang), ay + 14 * Math.sin(ang));
+  g.lineTo(ax + 7 * Math.cos(ang + 2.4), ay + 7 * Math.sin(ang + 2.4));
+  g.lineTo(ax + 7 * Math.cos(ang - 2.4), ay + 7 * Math.sin(ang - 2.4)); g.fill();
+  g.font = '12px system-ui'; g.fillText('START', ax + 10, ay - 10);
+  // boundaries
+  for (const i of pts[kind]) { const [a, b] = P(rl.wpnts[i][0], rl.wpnts[i][1]);
+    g.fillStyle = '#fff'; g.strokeStyle = '#111'; g.lineWidth = 2; g.beginPath(); g.arc(a, b, 6, 0, 7); g.fill(); g.stroke(); }
+  // cursor
+  const [cx, cy] = P(rl.wpnts[cur][0], rl.wpnts[cur][1]);
+  g.strokeStyle = css.getPropertyValue('--fg'); g.lineWidth = 2; g.beginPath(); g.arc(cx, cy, 9, 0, 7); g.stroke();
+  $('#idxv').textContent = cur; $('#sv').textContent = rl.wpnts[cur][2].toFixed(2); $('#vv').textContent = rl.wpnts[cur][3].toFixed(2);
+  $('#chips').innerHTML = [...pts[kind]].sort((a, b) => a - b).map(i => `<span class="tag chip" data-del="${i}" title="클릭해서 삭제">${i} ×</span>`).join('') || '<span class="cmd">지점 없음 = 섹터 1개</span>';
+  $('#seclist').innerHTML = secs.map(([a, b], i) => `<span style="color:${SEC_COLORS[i % SEC_COLORS.length]}">■</span> ${kind === 'speed' ? 'Sector' : 'Overtaking_sector'}${i}: ${a} – ${b} (${(rl.wpnts[Math.min(b, N - 1)][2] - rl.wpnts[a][2]).toFixed(1)} m)`).join('<br>');
+  const dirty = JSON.stringify([...pts[kind]].sort()) !== JSON.stringify([...saved[kind]].sort());
+  $('#btnSaveSec').textContent = dirty ? '저장 *' : '저장';
+}
+
+$('#cv').addEventListener('click', (ev) => {
+  if (!rl || !view) return;
+  const r = $('#cv').getBoundingClientRect(), mx = ev.clientX - r.left, my = ev.clientY - r.top;
+  let best = -1, bd = 1e9;
+  rl.wpnts.forEach((w, i) => { const [a, b] = view(w[0], w[1]); const d = (a - mx) ** 2 + (b - my) ** 2; if (d < bd) { bd = d; best = i; } });
+  if (bd < 30 * 30) { cur = best; $('#sl').value = cur; drawSec(); }
+});
+$('#cv').addEventListener('dblclick', () => $('#btnAdd').click());
+$('#sl').addEventListener('input', () => { cur = +$('#sl').value; drawSec(); });
+$('#btnAdd').addEventListener('click', () => {
+  if (!rl) return; if (cur <= 0) return toast('0은 항상 시작점입니다', true);
+  if (!pts[kind].includes(cur)) pts[kind].push(cur); drawSec();
+});
+$('#btnUndo').addEventListener('click', () => { pts[kind].pop(); drawSec(); });
+$('#chips').addEventListener('click', (ev) => { const c = ev.target.closest('[data-del]'); if (!c) return;
+  pts[kind] = pts[kind].filter(i => i !== +c.dataset.del); drawSec(); });
+$('#btnReset').addEventListener('click', () => { pts[kind] = saved[kind].slice(); drawSec(); });
+$('#btnRl').addEventListener('click', () => loadRaceline(false));
+for (const [id, k] of [['#tabSpeed', 'speed'], ['#tabOt', 'ot']]) $(id).addEventListener('click', () => {
+  kind = k; $('#tabSpeed').classList.toggle('on', k === 'speed'); $('#tabOt').classList.toggle('on', k === 'ot'); drawSec(); });
+$('#btnSaveSec').addEventListener('click', async () => {
+  if (!rl) return;
+  if (rlMap !== mapName()) return toast('맵이 바뀌었습니다 — 불러오기를 다시 누르세요', true);
+  const file = kind === 'speed' ? 'speed_scaling.yaml' : 'ot_sectors.yaml';
+  if (!confirm(`maps/${rlMap}/${file} 를 섹터 ${sectorsOf(pts[kind], rl.wpnts.length).length}개로 저장할까요?\n(기존 파일은 backup/에 보관)`)) return;
+  try {
+    const r = await api('POST', `/api/maps/${encodeURIComponent(rlMap)}/sectors`, { kind, points: pts[kind] });
+    saved[kind] = pts[kind].slice(); drawSec();
+    toast(`${file} 저장 (${r.n_sectors}개 섹터)` + (r.needs_build ? ' — 새 맵이라 빌드가 필요합니다' : ''), r.needs_build);
+  } catch (e) { toast('저장 실패: ' + e.message, true); }
+});
+window.addEventListener('resize', drawSec);
+$('#map').addEventListener('change', () => loadRaceline(true));
+
+
+// ------------------------------------------------------------ saved-map gallery
+let galleryKey = '';
+function renderGallery() {
+  const key = JSON.stringify(maps) + '|' + mapName();
+  if (key === galleryKey) return;          // nothing changed: keep the DOM (no image reload)
+  galleryKey = key;
+  const withMap = maps.filter(m => m.has_yaml).length;
+  $('#mapCount').textContent = `${maps.length}개 폴더 · 맵 있는 것 ${withMap}개`;
+  if (!maps.length) { $('#gallery').innerHTML = '<div class="empty">저장된 맵이 없습니다</div>'; return; }
+  $('#gallery').innerHTML = maps.map(m => {
+    const main = m.pngs.find(f => f.name === m.name + '.png') || m.pngs[0];
+    const src = main ? `/api/maps/${encodeURIComponent(m.name)}/file/${encodeURIComponent(main.name)}?t=${main.mtime}` : '';
+    const sectors = m.has_raceline;
+    return `<div class="mcard ${m.name === mapName() ? 'sel' : ''} ${m.has_yaml ? '' : 'empty-map'}" data-pick="${m.name}">
+      <div class="thumb">${src ? `<img src="${src}" alt="${m.name}" loading="lazy">` : '빈 폴더'}</div>
+      <div class="meta"><b>${m.name}</b>
+        <div class="tags">
+          <span class="tag ${m.has_yaml ? 'yes' : ''}">맵 ${m.has_yaml ? '✓' : '✗'}</span>
+          <span class="tag ${sectors ? 'yes' : ''}">레이스라인 ${sectors ? '✓' : '✗'}</span>
+        </div>
+        <span class="cmd">${fmtTime(m.mtime)}${main && main.dims ? ' · ' + main.dims[0] + '×' + main.dims[1] : ''}</span>
+      </div></div>`;
+  }).join('');
+}
+$('#gallery').addEventListener('click', (ev) => {
+  const c = ev.target.closest('[data-pick]'); if (!c) return;
+  $('#map').value = c.dataset.pick;
+  try { localStorage.setItem('panel.map', mapName()); } catch (e) {}
+  renderFiles(); renderGallery(); loadRaceline(true);
+  toast(`맵 선택: ${c.dataset.pick}`);
+});
+$('#btnRefresh2').addEventListener('click', () => { galleryKey = ''; loadMaps(); });
+setInterval(loadMaps, 10000);
+
+// ------------------------------------------------------------ new map name
+function suggestName() {
+  const d = new Date(), base = `${d.getMonth() + 1}_${d.getDate()}_`;
+  let n = 1; while (maps.some(m => m.name === base + n)) n++;
+  return base + n;
+}
+function checkNewMap() {
+  const v = $('#newMap').value.trim(), el = $('#newMapMsg');
+  if (!v) { el.textContent = '비워두면 매핑을 시작할 수 없어요. "자동"을 누르면 오늘 날짜로 정해줘요.'; el.className = 'cmd'; return; }
+  if (!/^[A-Za-z0-9_-]{1,64}$/.test(v)) { el.textContent = '✗ 영어, 숫자, _, - 만 쓸 수 있어요 (한글·띄어쓰기 안 됨)'; el.className = 'cmd bad'; return; }
+  const ex = maps.find(m => m.name === v);
+  if (ex && ex.has_yaml) { el.textContent = '⚠ 이미 맵이 있는 이름이에요. 다른 이름을 추천해요.'; el.className = 'cmd warn'; return; }
+  if (ex) { el.textContent = '⚠ 빈 폴더가 있는 이름이에요 (써도 괜찮아요)'; el.className = 'cmd warn'; return; }
+  el.textContent = '✓ 좋은 이름이에요'; el.className = 'cmd good';
+}
+$('#newMap').addEventListener('input', checkNewMap);
+$('#btnAutoName').addEventListener('click', () => { $('#newMap').value = suggestName(); checkNewMap(); });
+
+// ------------------------------------------------------------ yaml editor
+let yData = null, yEdits = {};
+const esc = (t) => String(t).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+async function loadYamlList() {
+  try {
+    const { files } = await api('GET', '/api/yaml/list?map=' + encodeURIComponent(mapName()));
+    const prev = $('#yFile').value;
+    const groups = {};
+    files.forEach(f => (groups[f.group] = groups[f.group] || []).push(f));
+    $('#yFile').innerHTML = '<option value="">— 파일 선택 —</option>' + Object.entries(groups).map(([g, fs]) =>
+      `<optgroup label="${esc(g)}">${fs.map(f => `<option value="${esc(f.id)}">${esc(f.name)}</option>`).join('')}</optgroup>`).join('');
+    if (files.some(f => f.id === prev)) $('#yFile').value = prev;
+  } catch (e) { toast('YAML 목록 실패: ' + e.message, true); }
+}
+async function loadYaml() {
+  const fid = $('#yFile').value;
+  if (Object.keys(yEdits).length && yData && !confirm('저장 안 한 변경이 있어요. 버릴까요?')) { $('#yFile').value = yData.file; return; }
+  yEdits = {}; yData = null;
+  if (!fid) { renderYaml(); return; }
+  try { yData = await api('GET', '/api/yaml?file=' + encodeURIComponent(fid)); }
+  catch (e) { toast(e.message, true); }
+  renderYaml();
+}
+function renderYaml() {
+  const t = $('#yTable');
+  if (!yData) { t.innerHTML = '<tr><td class="c">파일을 고르세요</td></tr>'; $('#yInfo').textContent = ''; updYButtons(); return; }
+  const f = $('#yFilter').value.trim().toLowerCase();
+  let lastSec = null, rows = [], shown = 0;
+  for (const p of yData.params) {
+    if (f && !(p.path.toLowerCase().includes(f) || p.comment.toLowerCase().includes(f))) continue;
+    shown++;
+    const sec = p.keys.slice(0, -1).join(' › ');
+    if (sec !== lastSec) { rows.push(`<tr class="sec"><td colspan="3">${esc(sec || '(최상위)')}</td></tr>`); lastSec = sec; }
+    const cur = yEdits[p.line] !== undefined ? yEdits[p.line] : p.value;
+    const id = 'y' + p.line;
+    const input = p.kind === 'bool'
+      ? `<select id="${id}" data-line="${p.line}">${['true', 'false'].map(v => `<option ${String(cur).toLowerCase() === v ? 'selected' : ''}>${v}</option>`).join('')}</select>`
+      : `<input id="${id}" data-line="${p.line}" type="text" value="${esc(cur)}" class="${p.kind === 'list' ? 'list' : ''}" inputmode="${p.kind === 'int' || p.kind === 'float' ? 'decimal' : 'text'}">`;
+    const chg = yEdits[p.line] !== undefined;
+    rows.push(`<tr class="${chg ? 'chg' : ''}"><td class="k" title="${esc(p.path)} (${p.kind})">${esc(p.keys[p.keys.length - 1])}</td>
+      <td class="v">${input}${chg ? `<span class="old">${esc(p.value)}</span>` : ''}</td><td class="c">${esc(p.comment)}</td></tr>`);
+  }
+  t.innerHTML = rows.join('') || '<tr><td class="c">검색 결과 없음</td></tr>';
+  $('#yInfo').textContent = `${yData.file} · 파라미터 ${yData.params.length}개${f ? ` (검색 ${shown}개)` : ''} · 마지막 수정 ${fmtTime(yData.mtime)}`;
+  updYButtons();
+}
+const LIVE = { 'speed_scaling.yaml': 'speed_sector_tuner', 'ot_sectors.yaml': 'ot_sector_tuner' };
+function liveNode() {
+  if (!yData || !job || !job.running || job.job !== 'race') return null;
+  const [kind, map, fn] = yData.file.split('/');
+  return kind === 'map' && map === job.map && LIVE[fn] ? LIVE[fn] : null;
+}
+function updYButtons() {
+  const n = Object.keys(yEdits).length, live = liveNode();
+  $('#btnYSave').disabled = !n; $('#btnYRevert').disabled = !n;
+  $('#btnYSave').textContent = (live ? '저장 + 바로 적용' : '저장') + (n ? ` (${n}개 변경)` : '');
+  $('#yLive').hidden = !live;
+  if (live) $('#yLive').innerHTML = `🟢 <b>레이스 실행 중</b> — 저장하면 파일에 쓰고 <code>/${live}</code>에도 <b>바로 적용</b>돼요 (약 2초에 걸쳐 부드럽게 바뀜). n_sectors는 바로 적용 안 됨.`;
+}
+function onYEdit(ev) {
+  const el = ev.target.closest('[data-line]'); if (!el || !yData) return;
+  const line = +el.dataset.line, p = yData.params.find(x => x.line === line);
+  const v = el.value.trim();
+  if (v === p.value || (p.kind === 'bool' && v === String(p.value).toLowerCase())) delete yEdits[line]; else yEdits[line] = v;
+  const tr = el.closest('tr'); tr.classList.toggle('chg', yEdits[line] !== undefined);
+  const old = tr.querySelector('.old');
+  if (yEdits[line] !== undefined && !old) el.insertAdjacentHTML('afterend', `<span class="old">${esc(p.value)}</span>`);
+  if (yEdits[line] === undefined && old) old.remove();
+  updYButtons();
+}
+$('#yTable').addEventListener('input', onYEdit);
+$('#yTable').addEventListener('change', onYEdit);
+$('#yFile').addEventListener('change', loadYaml);
+$('#yFilter').addEventListener('input', renderYaml);
+$('#btnYReload').addEventListener('click', async () => { await loadYamlList(); yEdits = {}; if ($('#yFile').value) loadYaml(); });
+$('#btnYRevert').addEventListener('click', () => { yEdits = {}; renderYaml(); });
+$('#btnYSave').addEventListener('click', async () => {
+  const ch = Object.entries(yEdits).map(([line, value]) => ({ line: +line, path: yData.params.find(p => p.line === +line).path, value }));
+  const list = ch.map(c => `• ${c.path.split('.').pop()}: ${yData.params.find(p => p.line === c.line).value} → ${c.value}`).join('\n');
+  if (!confirm(`${yData.file} 에 ${ch.length}개를 저장할까요?\n\n${list}`)) return;
+  try {
+    $('#btnYSave').disabled = true; $('#btnYSave').textContent = liveNode() ? '저장 + 적용 중…' : '저장 중…';
+    const r = await api('POST', '/api/yaml', { file: yData.file, mtime: yData.mtime, changes: ch });
+    if (r.live) {
+      const ok = r.live.results.filter(x => x.ok).length, bad = r.live.results.filter(x => !x.ok);
+      const skip = r.live.skipped.length ? ` · 재시작 필요: ${r.live.skipped.map(k => k.split('.').pop()).join(', ')}` : '';
+      toast(bad.length ? `파일 저장됨 · 바로 적용 실패 ${bad.length}개 (${bad.map(x => x.name + ': ' + x.msg).join(' / ')})${skip}`
+                       : `저장 + 바로 적용 완료 (${ok}개)${skip}`, bad.length > 0 || r.live.skipped.length > 0);
+    } else toast(`저장 완료 (${r.changed}개) · 다음 launch부터 적용 · 백업: ${r.backup}`);
+    yEdits = {}; yData = await api('GET', '/api/yaml?file=' + encodeURIComponent(yData.file)); renderYaml();
+  } catch (e) { toast('저장 실패: ' + e.message, true); }
+});
+window.addEventListener('beforeunload', (e) => { if (Object.keys(yEdits).length) { e.preventDefault(); e.returnValue = ''; } });
+$('#map').addEventListener('change', loadYamlList);
+$('#gallery').addEventListener('click', () => setTimeout(loadYamlList, 50));
+
+loadYamlList(); renderYaml();
+loadMaps().then(() => { loadRaceline(true); if (!$('#newMap').value) $('#newMap').value = suggestName(); checkNewMap(); }); poll(); setInterval(poll, 1000);
+</script>
+</body>
+</html>
