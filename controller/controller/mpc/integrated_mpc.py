@@ -49,21 +49,61 @@ class IntegratedResult:
         return self.safety_request == SafetyRequest.NONE
 
 
+def _gradient(f, x):
+    """np.gradient(f, x, axis=0) for 1-D increasing x (2nd-order interior, 1st-order
+    edges), without numpy's generic-argument overhead. Same formula as numpy."""
+    out = np.empty_like(f)
+    dx = np.diff(x)
+    dx1, dx2 = dx[:-1], dx[1:]
+    a = -dx2/(dx1*(dx1+dx2))
+    b = (dx2-dx1)/(dx1*dx2)
+    c = dx1/(dx2*(dx1+dx2))
+    if f.ndim == 2:
+        a, b, c = a[:, None], b[:, None], c[:, None]
+    out[1:-1] = a*f[:-2] + b*f[1:-1] + c*f[2:]
+    out[0] = (f[1]-f[0])/dx[0]
+    out[-1] = (f[-1]-f[-2])/dx[-1]
+    return out
+
+
 class IntegratedMPC:
+    WARM_START_DUAL = True   # warm start OSQP duals from the last accepted solve
     def __init__(self, config):
         import osqp
         from scipy import sparse
         self.config = config
         self.osqp, self.sparse = osqp, sparse
         self.solver = None
-        size = 2*config.horizon
+        n = config.horizon
+        size = 2*n
         self.p_rows = np.concatenate([np.arange(j+1) for j in range(size)])
-        self.p_indptr = np.r_[0, np.cumsum(np.arange(1, size+1))]
+        self.p_indptr = np.concatenate(([0], np.cumsum(np.arange(1, size+1))))
         self.p_cols = np.repeat(np.arange(size), np.arange(1, size+1))
+        # Everything below depends only on the configuration and is built once.
+        self.periods = np.concatenate(([config.dt], np.full(n-1, config.preview_dt)))
+        self.preview_times = np.concatenate(([0.], np.cumsum(self.periods[:-1])))
+        d = np.zeros((n, size))
+        for k in range(n):
+            d[k, 2*k+1] = 1.
+            if k: d[k, 2*k-1] = -1.
+        self.d = d
+        self.h_base = np.diag(np.tile([config.r_accel, config.r_steer], n)) + config.r_rate*d.T@d
+        # Speed rows of the condensed prediction: v_{k+1} = v_0 + sum_j<=k periods_j*a_j.
+        # Row 3 of every linearised A_k is [0,0,0,1] and B_k[3] = [period_k, 0], so these
+        # rows (hence the whole constraint matrix) never change between solves.
+        speed_rows = np.zeros((n, size))
+        for k in range(n):
+            speed_rows[k, 0:2*k+2:2] = self.periods[:k+1]
+        self.matrix = sparse.csc_matrix(np.vstack((np.eye(size), d, speed_rows)))
+        self.state_weights = np.tile([config.q_position, config.q_position, config.q_heading, config.q_speed], (n, 1))
+        self.state_weights[-1] *= config.terminal_scale
+        self.box_accel_lo = np.full(n, -config.max_decel)
+        self.box_accel_hi = np.full(n, config.max_accel)
         self.reset()
 
     def reset(self):
         self.previous = None
+        self.previous_dual = None
 
     def reject(self, reason, previous_steering=0., started=None):
         self.reset()
@@ -78,39 +118,40 @@ class IntegratedMPC:
 
     def _reference(self, state, path, periods):
         c = self.config
-        keep = np.r_[True, np.linalg.norm(np.diff(path[:, :2], axis=0), axis=1) > 1e-6]
+        keep = np.concatenate(([True], np.linalg.norm(np.diff(path[:, :2], axis=0), axis=1) > 1e-6))
         path = path[keep]
         if len(path) < 3:
             raise ValueError('degenerate_path')
         xy = path[:, :2] - state[:2]
         seg = np.diff(xy, axis=0)
         ds = np.linalg.norm(seg, axis=1)
-        arc = np.r_[0., np.cumsum(ds)]
+        arc = np.concatenate(([0.], np.cumsum(ds)))
         fraction = np.clip(-np.sum(xy[:-1]*seg, axis=1)/ds**2, 0., 1.)
         projected = xy[:-1] + fraction[:, None]*seg
         idx = np.argmin(np.sum(projected**2, axis=1))
         if np.linalg.norm(projected[idx]) > c.max_tracking_error:
             raise ValueError('outside_tracking_envelope')
         start = arc[idx]+fraction[idx]*ds[idx]
-        tangent = np.gradient(xy, arc, axis=0)
+        tangent = _gradient(xy, arc)
         yaw = np.unwrap(np.arctan2(tangent[:, 1], tangent[:, 0]))
         yaw += 2*np.pi*np.round((state[2]-np.interp(start, arc, yaw))/(2*np.pi))
         if abs(np.interp(start, arc, yaw)-state[2]) > c.max_heading_error:
             raise ValueError('outside_heading_envelope')
-        curvature = np.gradient(yaw, arc)
+        curvature = _gradient(yaw, arc)
         hard_caps = np.minimum(path[:, 2], c.max_speed)
         hard_caps = np.minimum(hard_caps, np.sqrt(c.max_lateral_accel/np.maximum(abs(curvature), 1e-6)))
         caps = np.minimum(hard_caps, np.sqrt(.85*c.max_lateral_accel/np.maximum(abs(curvature), 1e-6)))
         # Preview braking across the full supplied local path, not just one tick.
         braking = 2*c.braking_preview_ratio*c.max_decel*arc
         caps = np.sqrt(np.maximum(0., np.minimum.accumulate((caps**2+braking)[::-1])[::-1]-braking))
-        samples = [start]
-        velocities = [state[3]]
-        for dt in periods:
-            target = np.interp(samples[-1], arc, caps)
-            v = np.clip(target, max(0., velocities[-1]-c.max_decel*dt), velocities[-1]+c.max_accel*dt)
-            samples.append(samples[-1]+max(.05, .5*(velocities[-1]+v))*dt)
-            velocities.append(v)
+        sample, velocity = float(start), float(state[3])
+        samples = [sample]
+        for dt in periods.tolist():
+            target = float(np.interp(sample, arc, caps))
+            v = min(max(target, max(0., velocity-c.max_decel*dt)), velocity+c.max_accel*dt)
+            sample += max(.05, .5*(velocity+v))*dt
+            velocity = v
+            samples.append(sample)
         samples = np.asarray(samples)
         if samples[-1] > arc[-1]:
             raise ValueError('insufficient_path_horizon')
@@ -120,13 +161,17 @@ class IntegratedMPC:
         # velocity-servo lag makes a safe preview target spuriously infeasible.
         limits = np.interp(samples[1:], arc, hard_caps)
         # Include minima between sample points so a narrow low-speed sector is not skipped.
-        for k in range(len(periods)):
-            inside = (arc >= samples[k]) & (arc <= samples[k+1])
-            if np.any(inside): limits[k] = min(limits[k], np.min(hard_caps[inside]))
-        reference = np.column_stack((np.interp(samples, arc, xy[:, 0]),
-                                     np.interp(samples, arc, xy[:, 1]),
-                                     np.interp(samples, arc, yaw),
-                                     np.r_[state[3], targets]))
+        # arc is strictly increasing, so {arc in [s_k, s_k+1]} is one index slice.
+        first = np.searchsorted(arc, samples[:-1], 'left')
+        last = np.searchsorted(arc, samples[1:], 'right')
+        for k in np.flatnonzero(last > first).tolist():
+            limits[k] = min(limits[k], hard_caps[first[k]:last[k]].min())
+        reference = np.empty((len(samples), 4))
+        reference[:, 0] = np.interp(samples, arc, xy[:, 0])
+        reference[:, 1] = np.interp(samples, arc, xy[:, 1])
+        reference[:, 2] = np.interp(samples, arc, yaw)
+        reference[0, 3] = state[3]
+        reference[1:, 3] = targets
         steering = np.arctan(c.wheelbase*np.interp(samples[:-1], arc, curvature))
         return reference, steering, limits
 
@@ -140,7 +185,7 @@ class IntegratedMPC:
                     or not np.isfinite(path[:, :3]).all() or np.any(path[:, 2] < 0)
                     or not np.isfinite(previous_steering) or abs(previous_steering) > c.max_steer+1e-6):
                 raise ValueError('invalid_state_path_or_steering')
-            periods = np.r_[c.dt, np.full(n-1, c.preview_dt)]
+            periods = self.periods
             ref, delta_ref, caps = self._reference(state, path, periods)
             # A measured speed can be above a sharp profile cap when entering
             # a corner.  Enforcing that cap immediately would make the QP
@@ -148,20 +193,15 @@ class IntegratedMPC:
             # into it.  Use the physically reachable envelope for this solve;
             # the original cap remains the target and the next stages continue
             # braking toward it.
-            reachable = state[3] - c.max_decel * np.r_[0., np.cumsum(periods[:-1])]
+            reachable = state[3] - c.max_decel * self.preview_times
             caps = np.maximum(caps, np.maximum(0., reachable))
             m = np.zeros((4, 2*n))
             b = np.array([0., 0., state[2], state[3]])
-            h = np.diag(np.tile([c.r_accel, c.r_steer], n))
-            g = np.zeros(2*n)
-            rows, lower, upper = [], [], []
-            d = np.zeros((n, 2*n))
-            for k in range(n):
-                d[k, 2*k+1] = 1.
-                if k: d[k, 2*k-1] = -1.
-            prev = np.r_[previous_steering, np.zeros(n-1)]
-            h += c.r_rate*d.T@d
-            g -= c.r_rate*d.T@prev
+            h = self.h_base.copy()
+            d = self.d
+            prev = np.zeros(n)
+            prev[0] = previous_steering
+            g = -c.r_rate*(d.T@prev)
             # Batch linearization and quadratic cost assembly. The small state
             # recursion is sequential; forming N separate Hessians is unnecessary.
             v, yaw = ref[:-1, 3], ref[:-1, 2]
@@ -185,31 +225,29 @@ class IntegratedMPC:
                 m[:, 2*k:2*k+2] += bb[k]
                 b = aa[k]@b+affine[k]
                 all_m[k], all_b[k] = m, b
-            weights = np.tile([c.q_position, c.q_position, c.q_heading, c.q_speed], (n, 1))
-            weights[-1] *= c.terminal_scale
+            weights = self.state_weights
             stacked = all_m.reshape(4*n, 2*n)
             h += stacked.T@(weights.reshape(-1, 1)*stacked)
             g += stacked.T@(weights*(all_b-ref[1:])).ravel()
             g[1::2] -= c.r_steer*delta
-            rows = all_m[:, 3, :]
             lower, upper = -all_b[:, 3], caps-all_b[:, 3]
             # Conservative coupled envelope: speed is bounded above by caps;
             # steering bound guarantees v^2*tan(delta)/L <= lateral limit.
-            vmax = np.maximum(np.r_[state[3], caps[:-1]], caps)
+            vmax = np.maximum(np.concatenate(([state[3]], caps[:-1])), caps)
             steer_bounds = np.minimum(c.max_steer, np.arctan(c.max_lateral_accel*c.wheelbase/np.maximum(vmax**2, 1e-6)))
             # Preserve a feasible first slew step if the measured steering is
             # just outside the new lateral-acceleration envelope.  The rate
             # limit then brings it back inside over subsequent samples.
             steer_bounds[0] = max(steer_bounds[0],
                                   min(c.max_steer, abs(previous_steering)-c.max_steer_rate*periods[0]))
-            box_lo = np.column_stack((np.full(n, -c.max_decel), -steer_bounds)).ravel()
-            box_hi = np.column_stack((np.full(n, c.max_accel), steer_bounds)).ravel()
-            matrix = self.sparse.csc_matrix(np.vstack((np.eye(2*n), d, rows)))
-            lo = np.r_[box_lo, prev-c.max_steer_rate*periods, lower]
-            hi = np.r_[box_hi, prev+c.max_steer_rate*periods, upper]
-            # Reuse the OSQP factorization.  The speed-row coefficients change
-            # with the linearization, so update A's numeric values as well as
-            # the bounds and cost on every solve.
+            box_lo = np.column_stack((self.box_accel_lo, -steer_bounds)).ravel()
+            box_hi = np.column_stack((self.box_accel_hi, steer_bounds)).ravel()
+            matrix = self.matrix      # constant (see __init__)
+            rate = c.max_steer_rate*periods
+            lo = np.concatenate((box_lo, prev-rate, lower))
+            hi = np.concatenate((box_hi, prev+rate, upper))
+            # Reuse the OSQP factorization; A is constant, so only P, q and the
+            # bounds change between solves.
             p_values = 2*h[self.p_rows, self.p_cols]
             if self.solver is None:
                 self.solver = self.osqp.OSQP()
@@ -219,30 +257,46 @@ class IntegratedMPC:
                     max_iter=c.max_iter, time_limit=c.solver_time_limit,
                     adaptive_rho_interval=25, check_termination=10)
             else:
-                self.solver.update(Px=p_values, Ax=matrix.data, q=2*g, l=lo, u=hi)
-            self.solver.warm_start(x=self.previous if self.previous is not None else np.zeros(2*n),
-                                   y=np.zeros(len(lo)))
+                self.solver.update(Px=p_values, q=2*g, l=lo, u=hi)
+            if self.previous is None:
+                self.solver.warm_start(x=np.zeros(2*n), y=np.zeros(len(lo)))
+            elif self.previous_dual is None or not self.WARM_START_DUAL:
+                self.solver.warm_start(x=self.previous, y=np.zeros(len(lo)))
+            else:
+                self.solver.warm_start(x=self.previous, y=self.previous_dual)
             sol = self.solver.solve(raise_error=False)
-            if sol.info.status_val != 1: return self.reject('osqp:'+sol.info.status, previous_steering, started)
+            if sol.info.status_val != 1:
+                result = self.reject('osqp:'+sol.info.status, previous_steering, started)
+                # Still STOP this tick, but continue from OSQP's last iterate next tick
+                # instead of from zero: an iteration/time budget miss then converges
+                # over a few ticks rather than repeating the same cold solve forever.
+                if (sol.info.status in ('maximum iterations reached', 'run time limit reached', 'solved inaccurate')
+                        and sol.x is not None and sol.y is not None
+                        and np.isfinite(sol.x).all() and np.isfinite(sol.y).all()):
+                    self.previous, self.previous_dual = np.array(sol.x), np.array(sol.y)
+                return result
             u = sol.x
-            if not np.isfinite(u).all() or np.any(matrix@u < lo-1e-4) or np.any(matrix@u > hi+1e-4):
+            au = matrix@u
+            if not np.isfinite(u).all() or np.any(au < lo-1e-4) or np.any(au > hi+1e-4):
                 return self.reject('constraint_violation', previous_steering, started)
             controls = u.reshape(n, 2).copy()
             controls[:, 0] = np.clip(controls[:, 0], -c.max_decel, c.max_accel)
-            previous_delta = previous_steering
-            for k, dt in enumerate(periods):
-                controls[k, 1] = np.clip(controls[k, 1],
-                    max(-steer_bounds[k], previous_delta-c.max_steer_rate*dt),
-                    min(steer_bounds[k], previous_delta+c.max_steer_rate*dt))
-                previous_delta = controls[k, 1]
+            previous_delta = float(previous_steering)
+            steer_plan = controls[:, 1].tolist()
+            for k, (dt, bound) in enumerate(zip(periods.tolist(), steer_bounds.tolist())):
+                previous_delta = min(max(steer_plan[k], max(-bound, previous_delta-c.max_steer_rate*dt)),
+                                     min(bound, previous_delta+c.max_steer_rate*dt))
+                steer_plan[k] = previous_delta
+            controls[:, 1] = steer_plan
             # Remove numerical tolerance from the commanded speed upper bound.
             controls[0, 0] = min(controls[0, 0], (caps[0]-state[3])/c.dt)
             if controls[0, 0] < -c.max_decel-1e-4:
                 return self.reject('first_speed_bound_infeasible', previous_steering, started)
             predicted = np.zeros((n+1, 4))
-            predicted[:, 3] = np.r_[state[3], state[3]+np.cumsum(periods*controls[:, 0])]
-            predicted[:, 2] = np.r_[state[2], state[2]+np.cumsum(
-                periods*predicted[:-1, 3]*np.tan(controls[:, 1])/c.wheelbase)]
+            predicted[0, 3] = state[3]
+            predicted[1:, 3] = state[3]+np.cumsum(periods*controls[:, 0])
+            predicted[0, 2] = state[2]
+            predicted[1:, 2] = state[2]+np.cumsum(periods*predicted[:-1, 3]*np.tan(controls[:, 1])/c.wheelbase)
             predicted[1:, 0] = np.cumsum(periods*predicted[:-1, 3]*np.cos(predicted[:-1, 2]))
             predicted[1:, 1] = np.cumsum(periods*predicted[:-1, 3]*np.sin(predicted[:-1, 2]))
             lat = np.maximum(predicted[:-1, 3]**2, predicted[1:, 3]**2)*abs(np.tan(controls[:, 1]))/c.wheelbase
@@ -269,6 +323,7 @@ class IntegratedMPC:
             elapsed = perf_counter()-started
             if elapsed > c.deadline: return self.reject('deadline_exceeded', previous_steering, started)
             self.previous = u.copy()
+            self.previous_dual = np.array(sol.y, copy=True)
             predicted[:, :2] += state[:2]; ref[:, :2] += state[:2]
             return IntegratedResult(float(controls[0, 1]), max(0., float(predicted[1, 3])),
                                     float(controls[0, 0]), SafetyRequest.NONE, 'solved', elapsed,
