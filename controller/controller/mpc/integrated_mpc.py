@@ -1,8 +1,8 @@
-"""ROS-independent joint acceleration/steering LTV MPC; failures request STOP.
+"""ROS-independent joint acceleration/steering LTV MPC with bounded verified-plan continuation.
 
-Inputs are rear-axle [x,y,yaw,v] and ordered local [x,y,target_speed] points.
-The speed profile is both a target and a hard upper bound. A backward braking
-pass and curvature limit provide a feasible preview, not a separate controller.
+Inputs are rear-axle [x,y,yaw,v] and ordered local XY points. Extra columns
+are ignored. Geometry, operator ceiling and an explicit obstacle safety cap
+define a backward braking envelope; no racing speed profile is consumed.
 The first stage is the control period; later stages use the preview period.
 """
 from dataclasses import dataclass
@@ -17,6 +17,8 @@ class IntegratedConfig(MPCConfig):
     max_iter: int = 1000
     preview_dt: float = .1
     max_speed: float = 3.0
+    # Configured conservative actuator limits, NOT optional tuning caps.
+    # No measured replacement is available; never infer these from waypoint speeds.
     max_accel: float = 1.5
     max_decel: float = 2.5
     max_lateral_accel: float = 3.0
@@ -74,7 +76,7 @@ class IntegratedMPC:
                             'osqp:maximum iterations reached', 'osqp:solved inaccurate')
     MAX_CONTINUATION_TICKS = 2          # at most 2 consecutive ticks (40 ms at 50 Hz)
     CONTINUATION_TOL = (.10, .15, .30)  # measured vs planned: position m, heading rad, speed m/s
-    PROFILE_REFINEMENTS = 2             # re-solves with tightened stage caps on a profile miss
+    PROFILE_REFINEMENTS = 2             # bounded geometry-envelope refinement
 
     def __init__(self, config):
         import osqp
@@ -100,12 +102,12 @@ class IntegratedMPC:
         self.h_base = np.diag(np.tile([config.r_accel, config.r_steer], n)) + config.r_rate*d.T@d
         # Speed rows of the condensed prediction: v_{k+1} = v_0 + sum_j<=k periods_j*a_j.
         # Row 3 of every linearised A_k is [0,0,0,1] and B_k[3] = [period_k, 0], so these
-        # rows (hence the whole constraint matrix) never change between solves.
+        # rows never change; appended friction rows have fixed sparsity but variable values.
         speed_rows = np.zeros((n, size))
         for k in range(n):
             speed_rows[k, 0:2*k+2:2] = self.periods[:k+1]
         self.matrix = sparse.csc_matrix(np.vstack((np.eye(size), d, speed_rows)))
-        self.state_weights = np.tile([config.q_position, config.q_position, config.q_heading, config.q_speed], (n, 1))
+        self.state_weights = np.tile([config.q_position, config.q_position, config.q_heading, 0.], (n, 1))
         self.state_weights[-1] *= config.terminal_scale
         self.box_accel_lo = np.full(n, -config.max_decel)
         self.box_accel_hi = np.full(n, config.max_accel)
@@ -114,6 +116,12 @@ class IntegratedMPC:
         self.reset()
 
     def reset(self):
+        """External reset invalidates commands as well as solver warm starts."""
+        self.plan = None
+        self.continuation = 0
+        self._reset_warm_start()
+
+    def _reset_warm_start(self):
         self.previous = None
         self.previous_dual = None
 
@@ -124,7 +132,7 @@ class IntegratedMPC:
         return self._fail(reason, previous_steering, started)
 
     def _fail(self, reason, previous_steering=0., started=None):
-        self.reset()
+        self._reset_warm_start()
         try:
             steer = float(previous_steering)
             if not np.isfinite(steer): steer = 0.
@@ -134,7 +142,43 @@ class IntegratedMPC:
                                 0., 0., SafetyRequest.STOP, reason,
                                 0. if started is None else perf_counter()-started)
 
-    def _reference(self, state, path, periods):
+    def _friction_rows(self, vmax, steer_bounds):
+        """16-sided inner polygon of the asymmetric acceleration ellipse.
+
+        At |delta| <= b, |tan(delta)| <= tan(b)/b * |delta|. Using
+        the stage speed upper bound makes y = V^2*tan(b)/b*delta/(L*Y)
+        a conservative lateral proxy. Axis vertices allow full A/D at zero
+        steering; the 45-degree vertices retain the old braking reserve.
+        """
+        c, n = self.config, self.config.horizon
+        theta = (np.arange(16)+.5)*2*np.pi/16
+        cx, sy = np.cos(theta), np.sin(theta)
+        ax = cx/np.where(cx >= 0, c.max_accel, c.max_decel)
+        lateral = np.maximum(vmax**2, 1e-6)*np.tan(steer_bounds)/steer_bounds/(c.wheelbase*c.max_lateral_accel)
+        values = np.stack((np.broadcast_to(ax, (n, 16)), lateral[:, None]*sy), axis=-1)
+        rows = np.repeat(np.arange(16*n), 2)
+        cols = np.repeat(2*np.arange(n), 32)+np.tile([0, 1], 16*n)
+        return self.sparse.csc_matrix((values.ravel(), (rows, cols)), shape=(16*n, 2*n))
+
+    def _geometry_caps(self, path, safety_speed_cap):
+        c = self.config
+        arc = np.r_[0., np.cumsum(np.linalg.norm(np.diff(path[:, :2], axis=0), axis=1))]
+        tangent = _gradient(path[:, :2], arc)
+        yaw = np.unwrap(np.arctan2(tangent[:, 1], tangent[:, 0]))
+        curvature = _gradient(yaw, arc)
+        # Keep the lateral allocation and guaranteed braking reserve: at
+        # |a_y| <= Y/sqrt(2), the polygon includes |a| <= D/sqrt(2).
+        # This is a preview reserve, no longer a fixed longitudinal input box.
+        lat = c.max_lateral_accel / np.sqrt(2.)
+        caps = np.minimum(min(c.max_speed, safety_speed_cap),
+                          np.sqrt(.85*lat/np.maximum(abs(curvature), 1e-6)))
+        # Unknown path beyond the supplied endpoint: reserve enough distance to stop.
+        caps[-1] = 0.
+        braking = 2*c.braking_preview_ratio*c.max_decel/np.sqrt(2.)*arc
+        caps = np.sqrt(np.maximum(0., np.minimum.accumulate((caps**2+braking)[::-1])[::-1]-braking))
+        return arc, caps
+
+    def _reference(self, state, path, periods, safety_speed_cap=np.inf):
         c = self.config
         keep = np.concatenate(([True], np.linalg.norm(np.diff(path[:, :2], axis=0), axis=1) > 1e-6))
         path = path[keep]
@@ -156,12 +200,8 @@ class IntegratedMPC:
         if abs(np.interp(start, arc, yaw)-state[2]) > c.max_heading_error:
             raise ValueError('outside_heading_envelope')
         curvature = _gradient(yaw, arc)
-        hard_caps = np.minimum(path[:, 2], c.max_speed)
-        hard_caps = np.minimum(hard_caps, np.sqrt(c.max_lateral_accel/np.maximum(abs(curvature), 1e-6)))
-        caps = np.minimum(hard_caps, np.sqrt(.85*c.max_lateral_accel/np.maximum(abs(curvature), 1e-6)))
-        # Preview braking across the full supplied local path, not just one tick.
-        braking = 2*c.braking_preview_ratio*c.max_decel*arc
-        caps = np.sqrt(np.maximum(0., np.minimum.accumulate((caps**2+braking)[::-1])[::-1]-braking))
+        _, caps = self._geometry_caps(path, safety_speed_cap)
+        hard_caps = caps
         sample, velocity = float(start), float(state[3])
         samples = [sample]
         for dt in periods.tolist():
@@ -174,11 +214,9 @@ class IntegratedMPC:
         if samples[-1] > arc[-1]:
             raise ValueError('insufficient_path_horizon')
         targets = np.interp(samples[1:], arc, caps)
-        # The braking preview is a target, not an instantaneous measured-speed
-        # limit. Keep the original profile/physical limits hard; otherwise small
-        # velocity-servo lag makes a safe preview target spuriously infeasible.
+        # The backward braking envelope is hard, including its terminal reserve.
         limits = np.interp(samples[1:], arc, hard_caps)
-        # Include minima between sample points so a narrow low-speed sector is not skipped.
+        # Include geometric minima between preview samples.
         # arc is strictly increasing, so {arc in [s_k, s_k+1]} is one index slice.
         first = np.searchsorted(arc, samples[:-1], 'left')
         last = np.searchsorted(arc, samples[1:], 'right')
@@ -193,9 +231,19 @@ class IntegratedMPC:
         steering = np.arctan(c.wheelbase*np.interp(samples[:-1], arc, curvature))
         return reference, steering, limits
 
-    def solve(self, state, waypoints, previous_steering):
+    def solve(self, state, waypoints, previous_steering, safety_speed_cap=np.inf):
         started = perf_counter()
-        result = self._solve(state, waypoints, previous_steering, started)
+        # A changed avoidance path or obstacle cap invalidates continuation.
+        try:
+            context = (np.asarray(waypoints, float)[:, :2].copy(), float(safety_speed_cap))
+        except (ValueError, TypeError, IndexError):
+            return self.reject('invalid_state_path_or_steering', previous_steering, started)
+        if getattr(self, '_context', None) is not None:
+            old_path, old_cap = self._context
+            if old_cap != safety_speed_cap or not np.array_equal(old_path, context[0]):
+                self.plan = None
+        self._context = context
+        result = self._solve(state, waypoints, previous_steering, started, safety_speed_cap)
         if result.success:
             self.continuation = 0
             return result
@@ -214,6 +262,7 @@ class IntegratedMPC:
         matches what that plan predicted for this instant. The command is re-limited
         against the current steering (rate), the plan's steering bound and verified
         stage speed cap, and the lateral-acceleration limit; any miss -> None (STOP).
+        Wall-clock expiry also prevents reusing a plan after a scheduling gap.
         The status stays visible as 'plan_continuation:<reason>'.
         """
         c, plan = self.config, self.plan
@@ -222,11 +271,14 @@ class IntegratedMPC:
         try:
             state = np.asarray(state, float)
             prev = float(previous_steering)
-            if state.shape != (4,) or not np.isfinite(state).all() or not np.isfinite(prev):
+            if state.shape != (4,) or not np.isfinite(state).all() or state[3] < 0 or not np.isfinite(prev) or abs(prev) > c.max_steer:
                 return None
-            t = (self.continuation+1)*c.dt
+            age = perf_counter()-plan['started']
+            if age > (self.MAX_CONTINUATION_TICKS+1)*c.dt:
+                return None
+            t = max((self.continuation+1)*c.dt, age)
             stage = int(np.searchsorted(self.node_times, t, 'right'))-1
-            if stage < 1 or stage >= c.horizon:
+            if stage < 1 or stage >= c.horizon or t+c.dt > self.node_times[stage+1]+1e-9:
                 return None
             w = (t-self.node_times[stage])/self.periods[stage]
             p = plan['predicted']
@@ -246,9 +298,25 @@ class IntegratedMPC:
             accel = min(accel, c.max_accel, (float(plan['caps'][stage])-v0)/c.dt)
             if accel < -c.max_decel-1e-4:
                 return None
-            accel = max(accel, -c.max_decel)
+            accel = max(accel, -c.max_decel, -v0/c.dt)
             v1 = max(0., v0+accel*c.dt)
-            if max(v0, v1)**2*abs(np.tan(steer))/c.wheelbase > c.max_lateral_accel+1e-3:
+            lat = max(v0, v1)**2*abs(np.tan(steer))/c.wheelbase
+            # Recheck actual projected location, including state mismatch tolerated above.
+            path, safety_cap = self._context
+            path = path[np.r_[True, np.linalg.norm(np.diff(path, axis=0), axis=1) > 1e-6]]
+            arc, geometric_caps = self._geometry_caps(path, safety_cap)
+            end_xy = state[:2] + c.dt*v0*np.array([np.cos(state[2]), np.sin(state[2])])
+            segments = np.diff(path, axis=0)
+            fraction = np.clip(np.sum((end_xy-path[:-1])*segments, axis=1)
+                               /np.sum(segments**2, axis=1), 0., 1.)
+            projection = path[:-1]+fraction[:, None]*segments
+            idx = np.argmin(np.linalg.norm(projection-end_xy, axis=1))
+            actual_cap = np.interp(arc[idx]+fraction[idx]*(arc[idx+1]-arc[idx]), arc, geometric_caps)
+            if v1 > actual_cap+1e-4 or np.linalg.norm(projection[idx]-end_xy) > c.max_tracking_error:
+                return None
+            longitudinal = c.max_accel if accel >= 0 else c.max_decel
+            if (lat > c.max_lateral_accel/np.sqrt(2.)+1e-3
+                    or (accel/longitudinal)**2 + (lat/c.max_lateral_accel)**2 > 1.+1e-3):
                 return None
         except (ValueError, TypeError, IndexError, KeyError):
             return None
@@ -257,17 +325,18 @@ class IntegratedMPC:
                                 perf_counter()-started, 0., 0, plan['reference'],
                                 plan['predicted'][stage:], plan['controls'][stage:])
 
-    def _solve(self, state, waypoints, previous_steering, started):
+    def _solve(self, state, waypoints, previous_steering, started, safety_speed_cap=np.inf):
         c, n = self.config, self.config.horizon
         try:
             state, path = np.asarray(state, float), np.asarray(waypoints, float)
             if (state.shape != (4,) or not np.isfinite(state).all() or state[3] < 0
-                    or path.ndim != 2 or path.shape[1] < 3 or len(path) < 3
-                    or not np.isfinite(path[:, :3]).all() or np.any(path[:, 2] < 0)
+                    or path.ndim != 2 or path.shape[1] < 2 or len(path) < 3
+                    or not np.isfinite(path[:, :2]).all() or np.isnan(safety_speed_cap) or safety_speed_cap < 0
                     or not np.isfinite(previous_steering) or abs(previous_steering) > c.max_steer+1e-6):
                 raise ValueError('invalid_state_path_or_steering')
+            path = path[np.r_[True, np.linalg.norm(np.diff(path[:, :2], axis=0), axis=1) > 1e-6]]
             periods = self.periods
-            ref, delta_ref, caps = self._reference(state, path, periods)
+            ref, delta_ref, caps = self._reference(state, path, periods, safety_speed_cap)
             # Steering-rate-consistent speed caps (tightening only). |delta_k| cannot
             # fall below |delta_prev| - rate*t_{k+1}, and the lateral check couples
             # delta_k with v_k and v_{k+1}. A cap above sqrt(a_lat*L/tan|delta|_min)
@@ -276,16 +345,13 @@ class IntegratedMPC:
             min_abs = abs(float(previous_steering))-c.max_steer_rate*self.end_times
             steer_speed = np.full(n+1, np.inf)
             turning = min_abs > 1e-6
-            steer_speed[:n][turning] = (np.sqrt(c.max_lateral_accel*c.wheelbase
+            steer_speed[:n][turning] = (np.sqrt((c.max_lateral_accel/np.sqrt(2.))*c.wheelbase
                                                 / np.tan(np.minimum(min_abs[turning], c.max_steer)))*(1-1e-6))
             caps = np.minimum(caps, np.minimum(steer_speed[:n], steer_speed[1:]))
-            # A measured speed can be above a sharp profile cap when entering a
-            # corner; the cap cannot be met before the vehicle can brake into it.
-            # Allow only the full-braking envelope at the END of each stage (the
-            # time v_{k+1} is reached), so such a plan brakes at max_decel from the
-            # first stage. The nonlinear profile check below stays strict.
             reachable = np.maximum(0., state[3]-c.max_decel*self.end_times)
-            caps = np.maximum(caps, reachable)
+            # Do not relax physical/terminal bounds to make an unsafe QP feasible.
+            if np.any(caps < state[3]-c.max_decel*self.end_times-1e-4):
+                return self._fail('braking_envelope_infeasible', previous_steering, started)
             m = np.zeros((4, 2*n))
             b = np.array([0., 0., state[2], state[3]])
             h = self.h_base.copy()
@@ -320,9 +386,13 @@ class IntegratedMPC:
             stacked = all_m.reshape(4*n, 2*n)
             h += stacked.T@(weights.reshape(-1, 1)*stacked)
             g += stacked.T@(weights*(all_b-ref[1:])).ravel()
+            # -q_progress * sum tangent_k . (p_{k+1}-p_k), affine in U.
+            dm = all_m[:, :2] - np.concatenate((np.zeros((1, 2, 2*n)), all_m[:-1, :2]))
+            tangents = np.column_stack((np.cos(yaw), np.sin(yaw)))
+            g -= .5*c.q_speed*np.einsum('ki,kij->j', tangents, dm)
             g[1::2] -= c.r_steer*delta
             lower = -all_b[:, 3]
-            matrix = self.matrix      # constant (see __init__)
+            # Base speed/rate rows are constant; friction rows depend on caps.
             rate = c.max_steer_rate*periods
             p_values = 2*h[self.p_rows, self.p_cols]
             # Profile check geometry (path only; independent of the solution).
@@ -331,24 +401,21 @@ class IntegratedMPC:
             valid = lengths2 > 1e-12
             segments, lengths2 = segments[valid], lengths2[valid]
             origins = path[:-1, :2][valid]
-            seg_v0, seg_v1 = path[:-1, 2][valid], path[1:, 2][valid]
+            geometry_arc, geometry_caps = self._geometry_caps(path, safety_speed_cap)
+            seg_v0, seg_v1 = geometry_caps[:-1][valid], geometry_caps[1:][valid]
             for attempt in range(self.PROFILE_REFINEMENTS+1):
                 upper = caps-all_b[:, 3]
                 # Conservative coupled envelope: speed is bounded above by caps;
                 # steering bound guarantees v^2*tan(delta)/L <= lateral limit.
                 vmax = np.maximum(np.concatenate(([state[3]], caps[:-1])), caps)
-                steer_bounds = np.minimum(c.max_steer, np.arctan(c.max_lateral_accel*c.wheelbase/np.maximum(vmax**2, 1e-6)))
-                # Preserve a feasible first slew step if the measured steering is
-                # just outside the new lateral-acceleration envelope.  The rate
-                # limit then brings it back inside over subsequent samples.
-                steer_bounds[0] = max(steer_bounds[0],
-                                      min(c.max_steer, abs(previous_steering)-c.max_steer_rate*periods[0]))
+                steer_bounds = np.minimum(c.max_steer, np.arctan((c.max_lateral_accel/np.sqrt(2.))*c.wheelbase/np.maximum(vmax**2, 1e-6)))
                 box_lo = np.column_stack((self.box_accel_lo, -steer_bounds)).ravel()
                 box_hi = np.column_stack((self.box_accel_hi, steer_bounds)).ravel()
-                lo = np.concatenate((box_lo, prev-rate, lower))
-                hi = np.concatenate((box_hi, prev+rate, upper))
-                # Reuse the OSQP factorization; A is constant, so only P, q and the
-                # bounds change between solves.
+                friction = self._friction_rows(vmax, steer_bounds)
+                matrix = self.sparse.vstack((self.matrix, friction), format='csc')
+                lo = np.concatenate((box_lo, prev-rate, lower, np.full(16*n, -np.inf)))
+                hi = np.concatenate((box_hi, prev+rate, upper, np.full(16*n, np.cos(np.pi/16))))
+                # Fixed sparsity: update friction coefficients with the current speed caps.
                 if self.solver is None:
                     self.solver = self.osqp.OSQP()
                     p = self.sparse.csc_matrix((p_values, self.p_rows, self.p_indptr), shape=(2*n, 2*n))
@@ -357,9 +424,9 @@ class IntegratedMPC:
                         max_iter=c.max_iter, time_limit=c.solver_time_limit,
                         adaptive_rho_interval=25, check_termination=10)
                 elif attempt == 0:
-                    self.solver.update(Px=p_values, q=2*g, l=lo, u=hi)
+                    self.solver.update(Px=p_values, Ax=matrix.data, q=2*g, l=lo, u=hi)
                 else:
-                    self.solver.update(l=lo, u=hi)
+                    self.solver.update(Ax=matrix.data, l=lo, u=hi)
                 if self.previous is None:
                     self.solver.warm_start(x=np.zeros(2*n), y=np.zeros(len(lo)))
                 elif self.previous_dual is None or not self.WARM_START_DUAL:
@@ -382,7 +449,7 @@ class IntegratedMPC:
                 if not np.isfinite(u).all() or np.any(au < lo-1e-4) or np.any(au > hi+1e-4):
                     return self._fail('constraint_violation', previous_steering, started)
                 controls = u.reshape(n, 2).copy()
-                controls[:, 0] = np.clip(controls[:, 0], -c.max_decel, c.max_accel)
+                controls[:, 0] = np.clip(controls[:, 0], self.box_accel_lo, self.box_accel_hi)
                 previous_delta = float(previous_steering)
                 steer_plan = controls[:, 1].tolist()
                 for k, (dt, bound) in enumerate(zip(periods.tolist(), steer_bounds.tolist())):
@@ -403,7 +470,10 @@ class IntegratedMPC:
                 predicted[1:, 0] = np.cumsum(periods*predicted[:-1, 3]*np.cos(predicted[:-1, 2]))
                 predicted[1:, 1] = np.cumsum(periods*predicted[:-1, 3]*np.sin(predicted[:-1, 2]))
                 lat = np.maximum(predicted[:-1, 3]**2, predicted[1:, 3]**2)*abs(np.tan(controls[:, 1]))/c.wheelbase
-                if (np.max(lat) > c.max_lateral_accel+1e-3
+                longitudinal = np.where(controls[:, 0] >= 0, c.max_accel, c.max_decel)
+                coupled = (controls[:, 0]/longitudinal)**2 + (lat/c.max_lateral_accel)**2
+                if (np.max(coupled) > 1.+1e-3 or np.min(predicted[:, 3]) < -1e-4
+                        or np.max(lat) > c.max_lateral_accel+1e-3
                         or np.max(np.linalg.norm(predicted[:, :2]-ref[:, :2], axis=1)) > c.max_tracking_error
                         or np.max(abs(predicted[:, 2]-ref[:, 2])) > c.max_heading_error):
                     return self._fail('nonlinear_prediction_outside_envelope', previous_steering, started)
@@ -425,7 +495,7 @@ class IntegratedMPC:
                 # is unchanged, so an unresolved violation still STOPs.
                 tightened = np.where(violation, np.maximum(np.minimum(caps, actual_caps-1e-3), reachable), caps)
                 if attempt == self.PROFILE_REFINEMENTS or np.all(tightened >= caps):
-                    return self._fail('nonlinear_speed_profile_violation', previous_steering, started)
+                    return self._fail('nonlinear_braking_envelope_violation', previous_steering, started)
                 caps = tightened
                 self.previous, self.previous_dual = np.array(u), np.array(sol.y)
             elapsed = perf_counter()-started
@@ -437,7 +507,7 @@ class IntegratedMPC:
             self.previous = u.copy()
             self.previous_dual = np.array(sol.y, copy=True)
             predicted[:, :2] += state[:2]; ref[:, :2] += state[:2]
-            self.plan = {'controls': controls, 'predicted': predicted, 'reference': ref,
+            self.plan = {'started': started, 'controls': controls, 'predicted': predicted, 'reference': ref,
                          'caps': caps.copy(), 'steer_bounds': steer_bounds.copy()}
             return IntegratedResult(float(controls[0, 1]), max(0., float(predicted[1, 3])),
                                     float(controls[0, 0]), SafetyRequest.NONE, 'solved', elapsed,
