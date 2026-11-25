@@ -39,6 +39,8 @@ class MPCConfig:
 
     def __post_init__(self):
         for name, value in vars(self).items():
+            if name in getattr(self, 'ZERO_ALLOWED', ()):  # step 47: optional features, 0 = off
+                continue
             if not np.isfinite(value) or value <= 0:
                 raise ValueError(f"MPC {name} must be finite and positive")
         if not isinstance(self.horizon, int) or not 2 <= self.horizon <= 100:
