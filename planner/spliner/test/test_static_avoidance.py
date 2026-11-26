@@ -116,7 +116,7 @@ def build_node(track, cur_s, cur_d=0.0, cur_vs=3.0):
         tail_m=4.0, min_path_end_m=11.0, min_apex_lead_m=0.5,
         boundary_margin=0.19, ego_width_m=EGO_WIDTH, min_free_dist_m=MIN_FREE_DIST,
         ego_grace_m=1.0, use_map_filter=True, kernel_size=4, max_speed_mps=2.0,
-        path_hold_s=0.25, side_hysteresis_m=0.10,
+        path_hold_s=0.25, side_hysteresis_m=0.10, side_commit_min_speed_mps=0.3,
         # _approach_dist -> _corner_exit_limit reads these. Absent, every test that
         # reached _plan died with AttributeError instead of testing anything.
         pre_dist_kappa_max=0.30, pre_dist_corner_min_m=4.0,
@@ -147,6 +147,7 @@ def build_node(track, cur_s, cur_d=0.0, cur_vs=3.0):
     node.cur_yaw = float(node.gb_psi[int(cur_s / node.wpnt_dist)])
     node.cur_x = node.cur_y = 0.0
     node.last_side = node.last_side_obs_id = None
+    node.last_side_first_bucket = None
     node.last_good_path = node.last_good_obs_id = None
     node.last_good_generated = 0
     # Approach-shape latch (_latch_move_start) and the held-path bookkeeping
@@ -498,3 +499,34 @@ def test_approach_latch_survives_an_obstacle_id_change():
 
     assert node.latched_move_start == pytest.approx(move_start_on_first_sight), (
         "an id change re-latched the approach and restarted the manoeuvre")
+
+
+# ---------------------------------------------------------------- Step 55
+def _committed_then_wider_other_side(cur_vs):
+    """Car 1.5 m before the obstacle (inside pre_dist), side already chosen; then
+    the obstacle reading jumps so the OTHER side is now clearly wider."""
+    node = build_node(make_track(), cur_s=20.0, cur_vs=cur_vs)
+    node.obstacles = [obstacle(7, 21.5, 0.05)]
+    first = {}
+    node._plan(first)
+    assert first.get("candidate_valid"), first
+    first_side = first["side"]
+    shift = -0.45 if first_side == "RIGHT" else 0.45    # move it onto that side's line
+    node.obstacles = [obstacle(9, 21.5, shift)]         # new id, same place bucket
+    dbg = {}
+    node._plan(dbg)
+    return first_side, dbg
+
+
+def test_committed_side_never_flips_close_to_the_obstacle():
+    first_side, dbg = _committed_then_wider_other_side(cur_vs=1.0)
+    assert dbg.get("side_committed") is True
+    if dbg.get("candidate_valid"):
+        assert dbg["side"] == first_side, dbg
+    else:
+        assert dbg.get("side") in (first_side, "-")
+
+
+def test_commit_releases_at_standstill():
+    first_side, dbg = _committed_then_wider_other_side(cur_vs=0.1)
+    assert dbg.get("side_committed") is False
