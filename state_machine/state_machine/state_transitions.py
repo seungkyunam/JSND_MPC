@@ -165,6 +165,38 @@ def ObstacleTransition(state_machine: "StateMachine", close_to_raceline) -> Tupl
         elif recovery_availability:
             return StateType.TRAILING, StateType.RECOVERY
         elif state_machine._check_free_frenet(state_machine.cur_gb_wpnts):
+            # Step 52 (vehicle bag 18:20): in the hairpin cur_d jumps to ~-0.9 every lap,
+            # so close_to_raceline is False; with any non-blocking obstacle in interest this
+            # branch returned TRAILING with no target -> MPC trailing_without_target STOP,
+            # the car stood off the line (1.7 s, 454 ticks, all at s 3-5). If the raceline
+            # is free, the offset is a returnable one and no obstacle lies in the lateral
+            # corridor between the car and the raceline just ahead, track back to the line
+            # exactly as NonObstacleTransition does (LOSTLINE, GB source).
+            if _gb_return_clear(state_machine):
+                return StateType.LOSTLINE, StateType.GB_TRACK
             return StateType.TRAILING, StateType.GB_TRACK
         else:
             return StateType.TRAILING, StateType.GB_TRACK
+
+
+GB_RETURN_MAX_D_M = 1.2       # step 52: largest |d| treated as a direct return to the raceline
+GB_RETURN_GAP_M = 2.5         # step 52: obstacles this far ahead (or 0.5 m behind) must clear the corridor
+
+
+def _gb_return_clear(state_machine: "StateMachine") -> bool:
+    cur_d = float(state_machine.cur_d)
+    if not abs(cur_d) <= GB_RETURN_MAX_D_M:
+        return False
+    margin = float(state_machine.gb_ego_width_m)
+    lo, hi = min(cur_d, 0.0) - margin, max(cur_d, 0.0) + margin
+    max_s = float(state_machine.max_s)
+    if max_s <= 0.0:
+        return False
+    for obs in state_machine.cur_obstacles_in_interest:
+        gap = (float(obs.s_center) - float(state_machine.cur_s)) % max_s
+        if gap > GB_RETURN_GAP_M and gap < max_s - 0.5:
+            continue
+        half = 0.5 * float(getattr(obs, "size", 0.0) or 0.0)
+        if float(obs.d_center) + half >= lo and float(obs.d_center) - half <= hi:
+            return False
+    return True
