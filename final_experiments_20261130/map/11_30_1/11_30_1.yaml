@@ -1,0 +1,6 @@
+image: 11_30_1.png
+resolution: 0.050000
+origin: [-9.282173, -6.181935, 0.0]
+negate: 0
+occupied_thresh: 0.65
+free_thresh: 0.196

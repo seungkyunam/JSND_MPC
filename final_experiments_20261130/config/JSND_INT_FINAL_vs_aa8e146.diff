@@ -1,0 +1,872 @@
+diff --git a/controller/controller/combined/src/Controller.py b/controller/controller/combined/src/Controller.py
+index 317fbe1..20bf991 100644
+--- a/controller/controller/combined/src/Controller.py
++++ b/controller/controller/combined/src/Controller.py
+@@ -243,10 +243,9 @@ class Controller:
+     def _mpc_speed_command(self, result, measured):
+         """Convert the MPC acceleration into the VESC speed setpoint.
+ 
+-        The solver keeps using the measured odom speed as feedback. The setpoint,
+-        however, is integrated from the previous setpoint: v_cmd += a*dt. Using
+-        v_meas + a*dt (the solver's own first prediction) never leaves standstill,
+-        because 0 + 1.5*0.025 = 0.04 m/s (~170 ERPM) keeps the wheels still.
++        The solver keeps using measured odom speed as feedback.  For a configured
++        first-order VESC response, v_dot=(v_cmd-v)/tau, invert that model here so
++        the plant realizes the acceleration used by the MPC prediction.
+         Bounds: never above the speed the MPC plan itself reaches in its horizon
+         (already within the profile/curvature/max_speed caps), never more than
+         mpc_cmd_max_lead_mps above the measured speed (anti-windup), never < 0.
+@@ -261,7 +260,9 @@ class Controller:
+             # estop/TTC and the not-engaged guard still force 0 downstream.
+             if self._mpc_soft_stop(measured):
+                 cfg = self.lateral_mpc.config
+-                self.mpc_speed_cmd = max(0.0, self.mpc_speed_cmd - cfg.max_decel * cfg.dt)
++                legacy = max(0.0, self.mpc_speed_cmd - cfg.max_decel * cfg.dt)
++                response_target = max(0.0, measured - cfg.speed_response_tau_s * cfg.max_decel)
++                self.mpc_speed_cmd = min(legacy, response_target) if cfg.speed_response_tau_s > 0. else legacy
+                 self.mpc_applied_accel = 0.0
+                 self.mpc_cmd_lead = self.mpc_cmd_max_lead_mps
+                 return self.mpc_speed_cmd
+@@ -279,8 +280,19 @@ class Controller:
+             # exit); any deceleration request passes through unchanged.
+             accel = min(accel, max(0.0, self.mpc_applied_accel)
+                         + self.mpc_accel_jerk_mps3 * self.lateral_mpc.config.dt)
++        # A verified fresh plan that asks to accelerate must not keep integrating
++        # from a stale braking/fallback setpoint below the measured speed.  That
++        # made the VESC continue braking for several ticks after the MPC had
++        # switched to positive acceleration.  Rebase only fresh positive solves;
++        # continuation, recovery, braking and STOP behaviour remain unchanged.
++        if accel > 0.0 and result.status in ('solved', 'solved_late'):
++            base = max(base, measured)
+         self.mpc_applied_accel = accel
+-        command = base + accel * self.lateral_mpc.config.dt
++        cfg = self.lateral_mpc.config
++        if cfg.speed_response_tau_s > 0.:
++            command = measured + cfg.speed_response_tau_s * accel
++        else:
++            command = base + accel * cfg.dt
+         # Step 52 (vehicle bag 18:20): on straights the 0.5 m/s lead clipped 62% of the
+         # accelerating ticks (optimal 2.4 m/s^2, real 1.4-1.6, motor current p95 27 A).
+         # A larger lead is allowed only while a fully solved plan accelerates and never
+@@ -295,7 +307,8 @@ class Controller:
+             # gradually instead of 1.2 -> 0.5 in one tick (0.7 m/s setpoint drop at corner
+             # exit). Plan peak / max_speed caps below still bound the command; any
+             # decelerating tick or other status drops to the 0.5 lead immediately.
+-            lead = max(lead, self.mpc_cmd_lead - self.ACCEL_LEAD_RAMP_PER_TICK_MPS)
++            lead = max(lead, self.mpc_cmd_lead
++                       - self.ACCEL_LEAD_RAMP_MPS2 * self.lateral_mpc.config.dt)
+         self.mpc_cmd_lead = lead
+         upper = min(float(np.max(result.predicted[:, 3])), measured + lead,
+                     self.lateral_mpc.config.max_speed)  # hard cap: remove solver tolerance
+@@ -307,6 +320,8 @@ class Controller:
+             predicted_speed_mps=result.predicted[:, 3].tolist(),
+             optimal_accel_horizon_mps2=result.controls[:, 0].tolist(),
+             command_unclipped_mps=float(command), command_clipped_mps=self.mpc_speed_cmd,
++            response_tau_s=float(cfg.speed_response_tau_s),
++            response_compensated=bool(cfg.speed_response_tau_s > 0.),
+             command_upper_mps=float(upper), lead_limit_mps=float(measured + lead), lead_mps=float(lead),
+             jerk_limited=bool(accel < result.acceleration - 1e-6),
+             lead_limited=bool(command > measured + lead + 1e-6),
+@@ -318,7 +333,9 @@ class Controller:
+     # 1.2 -> 0.5 for one tick = 0.7 m/s command drop (hesitation). Real braking inside the
+     # horizon (>= 0.2 m/s in the bag) still counts as braking.
+     ACCEL_LEAD_PLAN_DROP_TOL_MPS = 0.05
+-    ACCEL_LEAD_RAMP_PER_TICK_MPS = 0.05  # 1.2 -> 0.5 lead over ~14 ticks (~0.3 s)
++    # 0.05 m/s per tick at the original 50 Hz, expressed per second so changing
++    # controller frequency does not change the physical acceleration ramp.
++    ACCEL_LEAD_RAMP_MPS2 = 2.5
+ 
+     @classmethod
+     def _plan_never_brakes(cls, speeds):
+diff --git a/controller/controller/controller_manager.py b/controller/controller/controller_manager.py
+index 062d3bb..ff0be67 100644
+--- a/controller/controller/controller_manager.py
++++ b/controller/controller/controller_manager.py
+@@ -140,6 +140,20 @@ class ControllerManager(Node):
+             from controller.mpc.integrated_mpc import IntegratedMPC  # imports OSQP
+             config = make_config(mpc_values, self.wheelbase, wheelbase_explicit, self.loop_rate)
+             self.lateral_mpc = IntegratedMPC(config)
++            if bool(self._get_param('mpc_final_vehicle_config', False)):
++                expected = {
++                    'dt': .02, 'horizon': 10, 'preview_dt': .98/9,
++                    'speed_response_tau_s': .25, 'q_position': 20.,
++                    'q_heading': 16., 'q_speed': 20., 'r_steer': .2,
++                    'r_rate': 3., 'r_accel': .05, 'deadline': .02,
++                    'solver_time_limit': .02,
++                }
++                wrong = [f'{name}={getattr(config, name)!r}' for name, value in expected.items()
++                         if not np.isclose(getattr(config, name), value, rtol=0., atol=1e-9)]
++                if not np.isclose(np.sum(self.lateral_mpc.periods), 1., rtol=0., atol=1e-9):
++                    wrong.append(f'prediction_s={np.sum(self.lateral_mpc.periods)!r}')
++                if wrong:
++                    raise ValueError('final MPC vehicle runtime invariant failed: ' + ', '.join(wrong))
+             self.get_logger().info(f"[{self.name}] Integrated MPC selected: {config}")
+         self.measuring = self._get_param('measure', False)
+         self.state_machine_rate = self._get_param('state_machine_rate', 40)
+@@ -252,6 +266,11 @@ class ControllerManager(Node):
+         if len(data.wpnts) < 2:
+             return
+         self.waypoints = np.array([[wpnt.x_m, wpnt.y_m] for wpnt in data.wpnts])
++        if self.lateral_mpc is not None and hasattr(self.lateral_mpc, 'set_global_path'):
++            self.lateral_mpc.set_global_path(np.array([
++                [wpnt.x_m, wpnt.y_m, wpnt.vx_mps, 0., wpnt.s_m,
++                 wpnt.kappa_radpm, wpnt.psi_rad, wpnt.ax_mps2, wpnt.d_m]
++                for wpnt in data.wpnts], dtype=float))
+         # ROS1 read /global_republisher/track_length; derive from the waypoints' s_m
+         self.track_length = data.wpnts[-1].s_m
+         self.converter = FrenetConverter(self.waypoints[:, 0], self.waypoints[:, 1])
+@@ -547,6 +566,9 @@ class ControllerManager(Node):
+                 diagnostic = dict(self.controller.mpc_speed_diagnostics)
+                 diagnostic.update(stamp_ns=self.get_clock().now().nanoseconds,
+                                   state=str(self.state), guarded_speed_mps=float(speed),
++                                  vesc_speed_command_mps=float(speed),
++                                  requested_accel_mps2=float(result.acceleration),
++                                  measured_accel_mps2=float(self.acc_now[0]),
+                                   steering_rad=float(self.controller.curr_applied_steering), iterations=int(result.iterations),
+                                   solver_ms=float(result.solver_s * 1000),
+                                   status=str(result.status))
+diff --git a/controller/controller/mpc/configuration.py b/controller/controller/mpc/configuration.py
+index 2f37acc..34eac8a 100644
+--- a/controller/controller/mpc/configuration.py
++++ b/controller/controller/mpc/configuration.py
+@@ -15,11 +15,15 @@ MPC_DEFAULTS = {
+     'mpc_max_steer_rate_radps': 0.0,
+     'mpc_horizon': 20,
+     'mpc_preview_dt': .1,
++    'mpc_preview_grid_power': 1.0,
+     'mpc_braking_preview_ratio': .85,
++    'mpc_braking_recovery_max_mps': .30,
+     'mpc_max_speed_mps': 3.0,
+     'mpc_max_accel_mps2': 1.5,
+     'mpc_max_decel_mps2': 2.5,
+     'mpc_max_lateral_accel_mps2': 3.0,
++    'mpc_lateral_plan_fraction': .85,
++    'mpc_terminal_speed_mps': 0.0,
+     'mpc_q_position': 12.0,
+     'mpc_q_speed': 8.0,
+     'mpc_r_accel': .15,
+@@ -52,8 +56,11 @@ MPC_DEFAULTS = {
+     'mpc_history_prediction': False,
+     # Step 47 (integrated only; 0 = previous behaviour)
+     'mpc_brake_lead_s': 0.,
++    'mpc_speed_response_tau_s': 0.,
++    'mpc_cap_lead_uses_tau': True,   # step 57: False = curvature caps lead by mpc_brake_lead_s only
+     'mpc_steer_preview_s': 0.,
+     'mpc_time_weighted_accel_cost': False,
++    'mpc_time_scaled_objective': False,
+ }
+ 
+ 
+@@ -92,9 +99,13 @@ def make_config(values, wheelbase, wheelbase_explicit, loop_rate):
+     return IntegratedConfig(
+         wheelbase=wheelbase, dt=1.0 / loop_rate,
+         braking_preview_ratio=values['mpc_braking_preview_ratio'],
+-        preview_dt=values['mpc_preview_dt'], max_speed=values['mpc_max_speed_mps'],
++        braking_recovery_max_mps=values['mpc_braking_recovery_max_mps'],
++        preview_dt=values['mpc_preview_dt'], preview_grid_power=values['mpc_preview_grid_power'],
++        max_speed=values['mpc_max_speed_mps'],
+         max_accel=values['mpc_max_accel_mps2'], max_decel=values['mpc_max_decel_mps2'],
+         max_lateral_accel=values['mpc_max_lateral_accel_mps2'],
++        lateral_plan_fraction=values['mpc_lateral_plan_fraction'],
++        terminal_speed_mps=values['mpc_terminal_speed_mps'],
+         q_speed=values['mpc_q_speed'], r_accel=values['mpc_r_accel'],
+         max_steer=values['mpc_max_steer_rad'],
+         max_steer_rate=values['mpc_max_steer_rate_radps'],
+@@ -106,6 +117,9 @@ def make_config(values, wheelbase, wheelbase_explicit, loop_rate):
+         max_tracking_error=values['mpc_max_tracking_error_m'],
+         max_heading_error=values['mpc_max_heading_error_rad'],
+         brake_lead_s=float(values['mpc_brake_lead_s']),
++        speed_response_tau_s=float(values['mpc_speed_response_tau_s']),
++        cap_lead_uses_tau=bool(values['mpc_cap_lead_uses_tau']),
+         steer_preview_s=float(values['mpc_steer_preview_s']),
+         time_weighted_accel_cost=values['mpc_time_weighted_accel_cost'],
++        time_scaled_objective=values['mpc_time_scaled_objective'],
+     )
+diff --git a/controller/controller/mpc/integrated_mpc.py b/controller/controller/mpc/integrated_mpc.py
+index c028efd..7188360 100644
+--- a/controller/controller/mpc/integrated_mpc.py
++++ b/controller/controller/mpc/integrated_mpc.py
+@@ -1,7 +1,8 @@
+ """ROS-independent joint acceleration/steering LTV MPC with bounded verified-plan continuation.
+ 
+-Inputs are rear-axle [x,y,yaw,v] and ordered local XY points. Extra columns
+-are ignored. Geometry, operator ceiling and an explicit obstacle safety cap
++Inputs are rear-axle [x,y,yaw,v] and ordered local waypoints. When the standard
++stack columns are present, column 5 curvature and column 6 heading are used;
++otherwise geometry is derived from XY. Geometry, operator ceiling and an explicit obstacle safety cap
+ define a backward braking envelope; no racing speed profile is consumed.
+ The first stage is the control period; later stages use the preview period.
+ """
+@@ -16,33 +17,76 @@ class IntegratedConfig(MPCConfig):
+     horizon: int = 20
+     max_iter: int = 1000
+     preview_dt: float = .1
++    # 1.0 retains the uniform grid. Values above one keep the same total
++    # prediction time while putting shorter stages near the executed action.
++    preview_grid_power: float = 1.0
+     max_speed: float = 3.0
+     # Configured conservative actuator limits, NOT optional tuning caps.
+     # No measured replacement is available; never infer these from waypoint speeds.
+     max_accel: float = 1.5
+     max_decel: float = 2.5
+     max_lateral_accel: float = 3.0
++    lateral_plan_fraction: float = .85
++    # Speed reserved at the end of a rolling local-waypoint window. Zero retains
++    # the legacy full-stop envelope. A positive value is still capped by the
++    # endpoint's physical curvature limit and path-horizon validation remains on.
++    terminal_speed_mps: float = 0.0
+     q_speed: float = 8.0
+     r_accel: float = .15
+     braking_preview_ratio: float = .85
++    # Maximum transient amount by which a verified maximum-braking trajectory
++    # may remain above a newly lower path-geometry speed envelope. The original
++    # behaviour is 0.30 m/s. Larger values are opt-in for profiles with rapid
++    # avoidance-path curvature changes; all nonlinear tracking, heading,
++    # friction and lateral-acceleration checks still have to pass.
++    braking_recovery_max_mps: float = .30
+     # Step 47 (0 = previous behaviour). brake_lead_s: each curvature speed cap also
+     # applies brake_lead_s*v earlier along the path (VESC speed-loop lag -> braking
+     # starts before the corner, tightening only). steer_preview_s: steering
+     # linearisation/feed-forward reference sampled steer_preview_s*v ahead.
+-    ZERO_ALLOWED = ('brake_lead_s', 'steer_preview_s', 'time_weighted_accel_cost')
++    ZERO_ALLOWED = ('brake_lead_s', 'speed_response_tau_s', 'steer_preview_s',
++                    'time_weighted_accel_cost', 'time_scaled_objective',
++                    'terminal_speed_mps', 'cap_lead_uses_tau')
+     brake_lead_s: float = 0.
++    # First-order VESC/plant speed-loop response.  It is used both to anticipate
++    # curvature braking and to convert MPC acceleration to a speed setpoint.
++    speed_response_tau_s: float = 0.
++    # Step 57: True (previous behaviour) shifts the curvature caps by
++    # max(brake_lead_s, speed_response_tau_s)*v. The setpoint conversion already adds
++    # tau*a, so with the measured tau (0.25 s) the lag was compensated twice and the
++    # caps dropped ~0.75 m early (11_30_1 sim: 5.1 s vs 4.8 s). False = caps lead by
++    # brake_lead_s only; tau still drives the setpoint conversion and the envelope.
++    cap_lead_uses_tau: bool = True
+     steer_preview_s: float = 0.
+     # Opt-in until command/pose delay is measured: equal stage penalties charge
+     # the 20 ms executed action as much as a 50 ms future action (postponement).
+     time_weighted_accel_cost: bool = False
++    # Normalize the discrete objective as a 50 ms quadrature.  This makes the
++    # one-second N=10/15/20/25 grids comparable: state and absolute-input costs
++    # scale with dt, while the steering-increment cost scales with 1/dt.  The
++    # progress reward already sums physical displacement and needs no dt factor.
++    time_scaled_objective: bool = False
+ 
+     def __post_init__(self):
+         super().__post_init__()
+-        if type(self.time_weighted_accel_cost) is not bool:
+-            raise ValueError('time_weighted_accel_cost must be boolean')
++        if (type(self.time_weighted_accel_cost) is not bool
++                or type(self.time_scaled_objective) is not bool
++                or type(self.cap_lead_uses_tau) is not bool):
++            raise ValueError('objective scaling flags must be boolean')
+         if self.braking_preview_ratio > 1.:
+             raise ValueError('braking preview cannot exceed maximum deceleration')
+-        for name in ('brake_lead_s', 'steer_preview_s'):
++        if (not np.isfinite(self.lateral_plan_fraction)
++                or not .70 <= self.lateral_plan_fraction <= 1.0):
++            raise ValueError('lateral_plan_fraction must be within [0.70, 1.0]')
++        if (not np.isfinite(self.terminal_speed_mps)
++                or not 0. <= self.terminal_speed_mps <= self.max_speed):
++            raise ValueError('terminal_speed_mps must be within [0, max_speed]')
++        if (not np.isfinite(self.braking_recovery_max_mps)
++                or not .30 <= self.braking_recovery_max_mps <= 2.0):
++            raise ValueError('braking_recovery_max_mps must be within [0.30, 2.0]')
++        if not np.isfinite(self.preview_grid_power) or not 1. <= self.preview_grid_power <= 3.:
++            raise ValueError('preview_grid_power must be within [1, 3]')
++        for name in ('brake_lead_s', 'speed_response_tau_s', 'steer_preview_s'):
+             value = getattr(self, name)
+             if not np.isfinite(value) or not 0. <= value <= .5:
+                 raise ValueError(name + ' must be within [0, 0.5] s')
+@@ -90,13 +134,26 @@ class IntegratedMPC:
+     # profile, infeasibility and input failures are never continued: they STOP.
+     CONTINUATION_REASONS = ('deadline_exceeded', 'osqp:run time limit reached',
+                             'osqp:maximum iterations reached', 'osqp:solved inaccurate')
++    # A regenerated avoidance path can make the new QP fail its full-horizon
++    # envelope check for one or two ticks. The last accepted plan may bridge that
++    # handoff only through `_continue_plan`, which rechecks measured-state match,
++    # the CURRENT path's tracking/heading/speed caps, steering rate and coupled
++    # acceleration before serving one stage. Any failed check retains STOP.
++    PATH_HANDOFF_REASONS = ('braking_envelope_infeasible',
++                            'first_speed_bound_infeasible',
++                            'ValueError:outside_heading_envelope',
++                            'nonlinear_prediction_outside_envelope:tracking',
++                            'nonlinear_prediction_outside_envelope:heading',
++                            'nonlinear_prediction_outside_envelope:tracking,heading',
++                            'osqp:primal infeasible', 'osqp:dual infeasible')
+     ACCEPT_VERIFIED_INEXACT = True
+     ACCEPT_VERIFIED_LATE = True   # step 34: verified solve late vs deadline but within dt is served
+     INEXACT_STATUSES = ('solved inaccurate', 'maximum iterations reached', 'run time limit reached')
+-    # Step 49: 5 -> 10 consecutive ticks (200 ms at 50 Hz; the plan spans 0.57 s). Real car 16:14:
++    # Step 49: up to 200 ms (10 ticks at 50 Hz). Real car 16:14:
+     # 14 deadline_exceeded + 7 osqp STOPs in 42 s, clustered in hairpin braking where the CPU
+     # misses come in bursts longer than 5 ticks. Every served tick is still re-verified.
+-    MAX_CONTINUATION_TICKS = 10
++    MAX_CONTINUATION_S = .2
++    MAX_CONTINUATION_TICKS = 10  # legacy 50 Hz test/API alias; runtime uses seconds
+     # Step 48: speed 0.30 -> 0.50 m/s. The plan assumes v follows a instantly; the real VESC
+     # speed loop lags the setpoint by up to mpc_cmd_max_lead (0.5, cmd-meas p90 0.48 on the car),
+     # so every compute miss during accel/braking was refused -> STOP -> soft-stop decel ramp.
+@@ -127,13 +184,18 @@ class IntegratedMPC:
+         self.config = config
+         self.osqp, self.sparse = osqp, sparse
+         self.solver = None
++        # Optional closed global path used only to continue the braking envelope
++        # beyond a rolling local window.  It never changes the MPC horizon/state.
++        self._global_braking_path = None
+         n = config.horizon
+         size = 2*n
+         self.p_rows = np.concatenate([np.arange(j+1) for j in range(size)])
+         self.p_indptr = np.concatenate(([0], np.cumsum(np.arange(1, size+1))))
+         self.p_cols = np.repeat(np.arange(size), np.arange(1, size+1))
+         # Everything below depends only on the configuration and is built once.
+-        self.periods = np.concatenate(([config.dt], np.full(n-1, config.preview_dt)))
++        preview_total = (n-1)*config.preview_dt
++        edges = np.linspace(0., 1., n)**config.preview_grid_power
++        self.periods = np.concatenate(([config.dt], preview_total*np.diff(edges)))
+         self.preview_times = np.concatenate(([0.], np.cumsum(self.periods[:-1])))
+         self.end_times = np.cumsum(self.periods)          # time at which v_{k+1} is reached
+         self.node_times = np.concatenate(([0.], self.end_times))
+@@ -143,9 +205,13 @@ class IntegratedMPC:
+             if k: d[k, 2*k-1] = -1.
+         self.d = d
+         penalties = np.tile([config.r_accel, config.r_steer], n)
+-        if config.time_weighted_accel_cost:
++        objective_scale = self.periods/.05 if config.time_scaled_objective else np.ones(n)
++        penalties *= np.repeat(objective_scale, 2)
++        if config.time_weighted_accel_cost and not config.time_scaled_objective:
+             penalties[0::2] *= self.periods / config.preview_dt
+-        self.h_base = np.diag(penalties) + config.r_rate*d.T@d
++        self.rate_weights = .05/self.periods if config.time_scaled_objective else np.ones(n)
++        self.h_base = np.diag(penalties) + config.r_rate*d.T@(self.rate_weights[:, None]*d)
++        self.steer_linear_weights = objective_scale
+         # Speed rows of the condensed prediction: v_{k+1} = v_0 + sum_j<=k periods_j*a_j.
+         # Row 3 of every linearised A_k is [0,0,0,1] and B_k[3] = [period_k, 0], so these
+         # rows never change; appended friction rows have fixed sparsity but variable values.
+@@ -169,6 +235,7 @@ class IntegratedMPC:
+         self._stack_mask = mask
+         self._stack_order = (stacked.data[mask]-1e9).astype(int)
+         self.state_weights = np.tile([config.q_position, config.q_position, config.q_heading, 0.], (n, 1))
++        self.state_weights *= objective_scale[:, None]
+         self.state_weights[-1] *= config.terminal_scale
+         self.box_accel_lo = np.full(n, -config.max_decel)
+         self.box_accel_hi = np.full(n, config.max_accel)
+@@ -176,6 +243,19 @@ class IntegratedMPC:
+         self.continuation = 0     # consecutive ticks served from that plan
+         self.reset()
+ 
++    def set_global_path(self, waypoints):
++        """Register a safe closed-path successor for endpoint braking.
++
++        Standard waypoint columns [x, y, ..., s, curvature, heading] are required.
++        Invalid data disables continuation, preserving the legacy stop-at-end rule.
++        """
++        path = np.asarray(waypoints, float)
++        valid = (path.ndim == 2 and path.shape[1] >= 7 and len(path) >= 3
++                 and np.isfinite(path[:, [0, 1, 4, 5, 6]]).all()
++                 and np.all(np.diff(path[:, 4]) >= 0.))
++        self._global_braking_path = path.copy() if valid else None
++        self._caps_cache = None
++
+     def reset(self):
+         """External reset invalidates commands as well as solver warm starts."""
+         self.plan = None
+@@ -237,7 +317,8 @@ class IntegratedMPC:
+ 
+     def _geometry_caps(self, path, safety_speed_cap):
+         # Same path and cap within one tick (reference, profile check): compute once.
+-        key = (float(safety_speed_cap), path.shape, path[:, :2].tobytes())
++        geometry = path[:, [0, 1, 5, 6]] if path.shape[1] >= 7 else path[:, :2]
++        key = (float(safety_speed_cap), path.shape, geometry.tobytes())
+         cached = getattr(self, '_caps_cache', None)
+         if cached is not None and cached[0] == key:
+             return cached[1]
+@@ -247,24 +328,27 @@ class IntegratedMPC:
+ 
+     def _geometry_caps_uncached(self, path, safety_speed_cap):
+         c = self.config
+-        arc = np.r_[0., np.cumsum(np.linalg.norm(np.diff(path[:, :2], axis=0), axis=1))]
+-        tangent = _gradient(path[:, :2], arc)
+-        yaw = np.unwrap(np.arctan2(tangent[:, 1], tangent[:, 0]))
+-        curvature = _gradient(yaw, arc)
++        local_count = len(path)
++        envelope_path = self._append_global_successor(path)
++        envelope_arc = np.r_[0., np.cumsum(np.linalg.norm(
++            np.diff(envelope_path[:, :2], axis=0), axis=1))]
++        yaw, curvature = self._path_geometry(envelope_path, envelope_arc)
+         # Full friction-ellipse limits (step 26): no Y/sqrt(2) allocation, no 0.85
+         # curvature factor. Lateral cap = sqrt(Y/|kappa|) (a_long = 0 at the limit).
+         kappa = np.maximum(abs(curvature), 1e-6)
+-        lateral_cap = np.sqrt(self.LATERAL_PLAN_FRACTION*c.max_lateral_accel/kappa)
+-        if c.brake_lead_s > 0.:
+-            # Step 47: a corner cap also holds brake_lead_s*v before it (only lowers caps).
+-            reach = np.searchsorted(arc, arc+c.brake_lead_s*np.minimum(lateral_cap, c.max_speed), 'right')
++        lateral_cap = np.sqrt(c.lateral_plan_fraction*c.max_lateral_accel/kappa)
++        brake_lead_s = max(c.brake_lead_s, c.speed_response_tau_s) if c.cap_lead_uses_tau else c.brake_lead_s
++        if brake_lead_s > 0.:
++            # Apply the measured speed-loop delay to the same curvature envelope
++            # used by the optimizer.  max() avoids double-counting a legacy lead.
++            reach = np.searchsorted(envelope_arc, envelope_arc+brake_lead_s*np.minimum(lateral_cap, c.max_speed), 'right')
+             lateral_cap = np.array([lateral_cap[i:j].min() for i, j in enumerate(reach.tolist())])
+         v2 = np.minimum(min(c.max_speed, safety_speed_cap), lateral_cap)**2
+         # Unknown path beyond the supplied endpoint: reserve enough distance to stop.
+-        v2[-1] = 0.
++        v2[-1] = min(v2[-1], c.terminal_speed_mps**2)
+         # Backward braking pass on the same g-g ellipse the raceline generator uses:
+         # decel available at point i = D*sqrt(1-(a_y/Y)^2) with a_y = v^2*kappa_i.
+-        ds = np.diff(arc).tolist()
++        ds = np.diff(envelope_arc).tolist()
+         k = kappa.tolist()
+         vv = v2.tolist()
+         dec, ylim = c.braking_preview_ratio*c.max_decel, c.max_lateral_accel
+@@ -273,7 +357,54 @@ class IntegratedMPC:
+             if vv[i] > nxt:
+                 r = nxt*k[i]/ylim
+                 vv[i] = min(vv[i], nxt + 2.*dec*np.sqrt(max(0., 1.-r*r))*ds[i])
+-        return arc, np.sqrt(np.asarray(vv))
++        local_arc = envelope_arc[:local_count]
++        return local_arc, np.sqrt(np.asarray(vv[:local_count]))
++
++    def _append_global_successor(self, path):
++        """Append verified global geometry far enough to stop after the MPC preview."""
++        global_path = self._global_braking_path
++        if global_path is None or path.shape[1] < 7 or not np.isfinite(path[-1, [0, 1, 4, 6]]).all():
++            return path
++        s = float(path[-1, 4])
++        index = int(np.searchsorted(global_path[:, 4], s, side='right')) % len(global_path)
++        first = global_path[index]
++        spacing = np.linalg.norm(np.diff(global_path[:, :2], axis=0), axis=1)
++        join_limit = max(.10, 2.5*float(np.median(spacing[spacing > 1e-6])))
++        heading_error = abs((float(first[6])-float(path[-1, 6])+np.pi) % (2*np.pi)-np.pi)
++        if np.linalg.norm(first[:2]-path[-1, :2]) > join_limit or heading_error > .35:
++            return path
++        required = (self.config.max_speed*float(np.sum(self.periods))
++                    + self.config.max_speed**2
++                    / (2*self.config.braking_preview_ratio*self.config.max_decel))
++        successor, distance, previous = [], 0., path[-1, :2]
++        for offset in range(len(global_path)):
++            point = global_path[(index+offset) % len(global_path)]
++            step = float(np.linalg.norm(point[:2]-previous))
++            if not 1e-6 < step <= 2*join_limit:
++                return path
++            successor.append(point)
++            distance += step
++            previous = point[:2]
++            if distance >= required:
++                return np.vstack((path, successor))
++        return path
++
++    @staticmethod
++    def _path_geometry(path, arc):
++        """Return continuous heading and curvature for the supplied path.
++
++        Avoidance waypoints already carry the spline's analytic heading and
++        curvature. Differentiating the concatenated XY window creates a false
++        curvature spike where that spline joins the global path; the backward
++        braking pass then slows the car metres before a geometrically smooth
++        join. The standard waypoint fields avoid that numerical artifact. Raw
++        XY callers retain the original finite-difference behaviour.
++        """
++        if (path.shape[1] >= 7 and np.isfinite(path[:, 5:7]).all()):
++            return np.unwrap(path[:, 6]), np.asarray(path[:, 5], float)
++        tangent = _gradient(path[:, :2], arc)
++        yaw = np.unwrap(np.arctan2(tangent[:, 1], tangent[:, 0]))
++        return yaw, _gradient(yaw, arc)
+ 
+     def _reference(self, state, path, periods, safety_speed_cap=np.inf):
+         c = self.config
+@@ -291,12 +422,10 @@ class IntegratedMPC:
+         if np.linalg.norm(projected[idx]) > c.max_tracking_error:
+             raise ValueError('outside_tracking_envelope')
+         start = arc[idx]+fraction[idx]*ds[idx]
+-        tangent = _gradient(xy, arc)
+-        yaw = np.unwrap(np.arctan2(tangent[:, 1], tangent[:, 0]))
++        yaw, curvature = self._path_geometry(path, arc)
+         yaw += 2*np.pi*np.round((state[2]-np.interp(start, arc, yaw))/(2*np.pi))
+         if abs(np.interp(start, arc, yaw)-state[2]) > c.max_heading_error:
+             raise ValueError('outside_heading_envelope')
+-        curvature = _gradient(yaw, arc)
+         _, caps = self._geometry_caps(path, safety_speed_cap)
+         hard_caps = caps
+         sample, velocity = float(start), float(state[3])
+@@ -356,14 +485,14 @@ class IntegratedMPC:
+             return self.reject('invalid_state_path_or_steering', previous_steering, started)
+         if getattr(self, '_context', None) is not None:
+             old_path, old_cap = self._context
+-            if old_cap != safety_speed_cap or not self._same_path(old_path, context[0]):
++            if old_cap != safety_speed_cap:
+                 self.plan = None
+         self._context = context
+         result = self._solve(state, waypoints, previous_steering, started, safety_speed_cap)
+         if result.success:
+             self.continuation = 0
+             return result
+-        if result.status in self.CONTINUATION_REASONS:
++        if result.status in self.CONTINUATION_REASONS or result.status in self.PATH_HANDOFF_REASONS:
+             continued = self._continue_plan(state, previous_steering, result.status, started)
+             if continued is not None:
+                 return continued
+@@ -374,7 +503,7 @@ class IntegratedMPC:
+     def _continue_plan(self, state, previous_steering, reason, started):
+         """Serve the next stage of the last verified plan for a compute-budget miss.
+ 
+-        Bounded (MAX_CONTINUATION_TICKS), and only while the measured state still
++        Bounded by MAX_CONTINUATION_S, and only while the measured state still
+         matches what that plan predicted for this instant. The command is re-limited
+         against the current steering (rate), the plan's steering bound and verified
+         stage speed cap, and the lateral-acceleration limit; any miss -> None (STOP).
+@@ -382,7 +511,8 @@ class IntegratedMPC:
+         The status stays visible as 'plan_continuation:<reason>'.
+         """
+         c, plan = self.config, self.plan
+-        if plan is None or self.continuation >= self.MAX_CONTINUATION_TICKS:
++        max_continuation_ticks = max(1, round(self.MAX_CONTINUATION_S/c.dt))
++        if plan is None or self.continuation >= max_continuation_ticks:
+             return None
+         try:
+             state = np.asarray(state, float)
+@@ -390,7 +520,7 @@ class IntegratedMPC:
+             if state.shape != (4,) or not np.isfinite(state).all() or state[3] < 0 or not np.isfinite(prev) or abs(prev) > c.max_steer:
+                 return None
+             age = perf_counter()-plan['started']
+-            if age > (self.MAX_CONTINUATION_TICKS+1)*c.dt:
++            if age > self.MAX_CONTINUATION_S+c.dt:
+                 return None
+             t = max((self.continuation+1)*c.dt, age)
+             stage = int(np.searchsorted(self.node_times, t, 'right'))-1
+@@ -440,12 +570,16 @@ class IntegratedMPC:
+             actual_cap = np.interp(arc[idx]+fraction[idx]*(arc[idx+1]-arc[idx]), arc, geometric_caps)
+             if np.linalg.norm(projection[idx]-end_xy) > c.max_tracking_error:
+                 return None
++            path_heading = np.arctan2(segments[idx, 1], segments[idx, 0])
++            heading_error = (state[2]-path_heading+np.pi) % (2*np.pi)-np.pi
++            if abs(heading_error) > c.max_heading_error:
++                return None
+             if v1 > actual_cap+1e-4:
+                 # Step 49: same rule as braking_recovery in _solve. The measured speed lags the
+                 # planned braking (VESC speed loop); within BRAKING_RECOVERY_TOL brake at the
+                 # strongest deceleration the friction ellipse leaves with the planned steering
+                 # (re-checked below) instead of STOP.
+-                if v1-actual_cap > self.BRAKING_RECOVERY_TOL:
++                if v1-actual_cap > c.braking_recovery_max_mps:
+                     return None
+                 ratio = v0*v0*abs(np.tan(steer))/c.wheelbase/c.max_lateral_accel
+                 if ratio > 1.:
+@@ -522,6 +656,14 @@ class IntegratedMPC:
+                     turn_reach[k] = vk
+                 turn_reach = np.maximum(reachable, turn_reach)
+             recovery_floor = reachable
++            recovery_tol = c.braking_recovery_max_mps
++            # Step 59 (bag 15:11, corner 2 s~7-9): with braking_recovery_max_mps 1.0 the
++            # steering-reserve floor (turn_reach, ~no braking once the reserve saturates the
++            # friction budget at overspeed) was allowed 1.0 m/s above the caps, so the plan
++            # held cap+1.0 through the apex (2.72 vs 1.72) -> steer bound ~0.15 rad -> wide
++            # -> tracking envelope STOP. Step 52 intended the reserve floor to stay within
++            # BRAKING_RECOVERY_TOL of the caps; recovery_tol still governs STOP acceptance.
++            reserve_tol = min(recovery_tol, self.BRAKING_RECOVERY_TOL)
+             deficit = float(np.max(reachable-caps))
+             braking_recovery = deficit > 1e-4
+             if braking_recovery:
+@@ -531,12 +673,12 @@ class IntegratedMPC:
+                 # rate and keep tracking. Before, it STOPped (5 ticks) and the soft-STOP ramp
+                 # drove the setpoint to 0 -> VESC current braking 0.97->0.78 m/s (stutter).
+                 # A deficit the geometry/endpoint alone causes still STOPs as before.
+-                if deficit > self.BRAKING_RECOVERY_TOL and (
++                if deficit > recovery_tol and (
+                         not np.isfinite(safety_speed_cap)
+                         or float(np.max(reachable-self._reference(state, path, periods)[2]))
+-                        > self.BRAKING_RECOVERY_TOL):
++                        > recovery_tol):
+                     return self._fail('braking_envelope_infeasible', previous_steering, started)
+-                recovery_floor = np.maximum(reachable, np.minimum(turn_reach, caps+self.BRAKING_RECOVERY_TOL))
++                recovery_floor = np.maximum(reachable, np.minimum(turn_reach, caps+reserve_tol))
+                 caps = np.maximum(caps, recovery_floor+1e-4)
+             m = np.zeros((4, 2*n))
+             b = np.array([0., 0., state[2], state[3]])
+@@ -544,7 +686,7 @@ class IntegratedMPC:
+             d = self.d
+             prev = np.zeros(n)
+             prev[0] = previous_steering
+-            g = -c.r_rate*(d.T@prev)
++            g = -c.r_rate*(d.T@(self.rate_weights*prev))
+             # Batch linearization and quadratic cost assembly. The small state
+             # recursion is sequential; forming N separate Hessians is unnecessary.
+             v, yaw = ref[:-1, 3], ref[:-1, 2]
+@@ -576,7 +718,7 @@ class IntegratedMPC:
+             dm = all_m[:, :2] - np.concatenate((np.zeros((1, 2, 2*n)), all_m[:-1, :2]))
+             tangents = np.column_stack((np.cos(yaw), np.sin(yaw)))
+             g -= .5*c.q_speed*np.einsum('ki,kij->j', tangents, dm)
+-            g[1::2] -= c.r_steer*delta
++            g[1::2] -= c.r_steer*self.steer_linear_weights*delta
+             lower = -all_b[:, 3]
+             # Base speed/rate rows are constant; friction rows depend on caps.
+             rate = c.max_steer_rate*periods
+@@ -703,13 +845,13 @@ class IntegratedMPC:
+                 # braking_recovery above: brake at the strongest feasible rate and keep
+                 # tracking (same 0.30 m/s bound) instead of STOP + soft-stop ramp.
+                 short = float(np.max(reachable-actual_caps))
+-                if not braking_recovery and 0. < short <= self.BRAKING_RECOVERY_TOL:
++                if not braking_recovery and 0. < short <= recovery_tol:
+                     braking_recovery = True
+-                    recovery_floor = np.maximum(reachable, np.minimum(turn_reach, actual_caps+self.BRAKING_RECOVERY_TOL))
++                    recovery_floor = np.maximum(reachable, np.minimum(turn_reach, actual_caps+reserve_tol))
+                 if braking_recovery:
+                     floor = recovery_floor+2*self.QP_ROW_TOL+1e-4   # QP residual above the brake floor
+                     actual_caps = np.maximum(actual_caps, floor)
+-                    caps = np.maximum(caps, np.minimum(floor, caps+self.BRAKING_RECOVERY_TOL))
++                    caps = np.maximum(caps, np.minimum(floor, caps+recovery_tol))
+                 violation = predicted[1:, 3] > actual_caps+self.QP_ROW_TOL   # step 48: QP residual (2 mm/s)
+                 if not np.any(violation):
+                     break
+diff --git a/stack_master/config/mpc_car.yaml b/stack_master/config/mpc_car.yaml
+index 98313e8..7e3ebec 100644
+--- a/stack_master/config/mpc_car.yaml
++++ b/stack_master/config/mpc_car.yaml
+@@ -94,8 +94,12 @@ controller_manager:
+     # 2026-11-25 step 47: 2.0 -> 3.0 (straight-line left/right steering oscillation; also used by
+     #   the jsnd steering-only MPC). Rollback: 2.0 here (yaml is symlinked into install, restart only).
+     mpc_r_rate: 3.0
++    # Opt-in for fixed-time, variable-N profiles. State/input terms are integrated
++    # in time and steering-increment cost is normalized by step duration.
++    mpc_time_scaled_objective: false
+     # --- step 47 corner entry/exit (integrated only, 0 = step 46 behaviour) ---
+     mpc_brake_lead_s: 0.12        # curvature speed cap applied 0.12*v m earlier (VESC speed-loop lag); lowers caps only
++    mpc_speed_response_tau_s: 0.12 # lap_sim/VESC first-order speed response; shared by envelope and command conversion
+     mpc_steer_preview_s: 0.03     # steering feed-forward/linearisation sampled 0.03*v m ahead
+     mpc_accel_jerk_mps3: 20.0     # corner-exit acceleration ramp (0 -> 5 m/s^2 in 0.25 s); braking never limited
+     # --- acceleration -> VESC speed setpoint ---
+diff --git a/stack_master/config/mpc_profile_6p0.yaml b/stack_master/config/mpc_profile_6p0.yaml
+index 061769c..7028320 100644
+--- a/stack_master/config/mpc_profile_6p0.yaml
++++ b/stack_master/config/mpc_profile_6p0.yaml
+@@ -1,8 +1,8 @@
+-# 6.0 m/s profile (2026-11-24, step 27). Load with mpc_profile:=6p0. Prepared only, not driven.
++# 6.0 m/s operator ceiling. Load with mpc_profile:=6p0. Prepared only, not driven.
+ # Copy of mpc_profile_5p0.yaml with only the MPC speed cap raised; accel/decel, lateral accel,
+ # steering 0.4 rad and steering rate, curvature slow-down, waypoint speed caps, A latch/estop unchanged.
+-# NOTE: VESC speed_max 23250 ERPM / speed_to_erpm_gain 4614 = 5.04 m/s hardware cap (vehicle_config.yaml,
+-# unchanged) -> above ~5.0 m/s the motor command saturates; real top speed must be read from odom.
++# NOTE: the downstream VESC driver clips to 23250 ERPM / 4614 = 5.039 m/s
++# (vehicle_config.yaml, unchanged); real speed must be read from odom.
+ controller_manager:
+   ros__parameters:
+     mpc_max_speed_mps: 6.0
+diff --git a/stack_master/config/mpc_profile_7p0.yaml b/stack_master/config/mpc_profile_7p0.yaml
+index 1c4c3f9..7fabd5d 100644
+--- a/stack_master/config/mpc_profile_7p0.yaml
++++ b/stack_master/config/mpc_profile_7p0.yaml
+@@ -1,8 +1,8 @@
+-# 7.0 m/s profile (2026-11-24, step 27). Load with mpc_profile:=7p0. Prepared only, not driven.
++# 7.0 m/s operator ceiling. Load with mpc_profile:=7p0. Prepared only, not driven.
+ # Copy of mpc_profile_5p0.yaml with only the MPC speed cap raised; accel/decel, lateral accel,
+ # steering 0.4 rad and steering rate, curvature slow-down, waypoint speed caps, A latch/estop unchanged.
+-# NOTE: VESC speed_max 23250 ERPM / speed_to_erpm_gain 4614 = 5.04 m/s hardware cap (vehicle_config.yaml,
+-# unchanged) -> above ~5.0 m/s the motor command saturates; real top speed must be read from odom.
++# NOTE: the downstream VESC driver clips to 23250 ERPM / 4614 = 5.039 m/s
++# (vehicle_config.yaml, unchanged); real speed must be read from odom.
+ controller_manager:
+   ros__parameters:
+     mpc_max_speed_mps: 7.0
+diff --git a/stack_master/launch/race.launch.xml b/stack_master/launch/race.launch.xml
+index 70d736c..4fbd79a 100644
+--- a/stack_master/launch/race.launch.xml
++++ b/stack_master/launch/race.launch.xml
+@@ -24,12 +24,12 @@
+   <arg name="controller" default="pp"
+        description="pp: legacy Pure-Pursuit + speed control (default). mpc: integrated speed+steering MPC (config/mpc_car.yaml). Any other value starts no controller."/>
+   <arg name="mpc_profile" default="lowspeed"
+-       description="controller:=mpc only: loads config/mpc_profile_&lt;name&gt;.yaml after mpc_car.yaml. lowspeed = 1.0 m/s (real car). exp2mps = 2.0 m/s (wheels-lifted bench experiment only)."/>
+-  <arg name="mpc_speed_source" default="jsnd" description="jsnd: preserved steering MPC; integrated: geometry-only joint MPC v2."/>
++       description="controller:=mpc only: operator speed ceiling. Final vehicle release accepts lowspeed, 1p5, 2p25, 3p0, 4p0, 5p0, 6p0, 7p0, 8p0, 9p0 or 10p0; all other MPC parameters are fixed by mpc_profile_obstacle_1s.yaml and the VESC driver limit is unchanged."/>
++  <arg name="mpc_speed_source" default="integrated" description="Final vehicle release requires integrated; retained as an argument only so invalid legacy commands fail with an explicit validation error."/>
+   <arg name="mpc_rate_hz" default="50"
+-       description="controller:=mpc only: control loop rate (MPC solved every tick). 50 default since 2026-11-22 step 14: the full real-car stack reached only ~89 Hz at 100 (MPC p99 11 ms). MPC deadline = 0.8/rate, OSQP time limit = 0.4/rate (100 Hz -> 8/4 ms as before, 50 Hz -> 16/8 ms)."/>
++       description="Final vehicle release requires 50 Hz. Other values are rejected before nodes start."/>
+   <arg name="mpc_heading_robust" default="false" description="Integrated MPC only: EKF yaw-rate-assisted heading innovation limiter."/>
+-  <arg name="mpc_history_prediction" default="false" description="Integrated MPC only: command-history prediction replaces last-command latency compensation."/>
++  <arg name="mpc_history_prediction" default="true" description="Final vehicle release requires true: command-history prediction preserves the existing latency compensation."/>
+   <arg name="mpc_monitor" default="false"
+        description="controller:=mpc only: start mpc_monitor_node (2 Hz summary on /pitwall/mpc_monitor for the pitwall panel). Off by default: the rclpy node costs ~27 % of a core on the car."/>
+   <!-- simple_mux options, forwarded through base_system/localization/low_level -->
+@@ -62,6 +62,14 @@
+   <arg name="launch_joy" default="true"
+        description="Start joy_node (/joy) on the real car (never in sim). Pass launch_joy:=false if it already runs elsewhere."/>
+   <arg name="joy_device_id" default="0" description="joy_node device_id (/dev/input/jsN)"/>
++  <include file="$(find-pkg-share stack_master)/launch/validate_final_vehicle.launch.py">
++    <arg name="controller" value="$(var controller)"/>
++    <arg name="mpc_profile" value="$(var mpc_profile)"/>
++    <arg name="mpc_rate_hz" value="$(var mpc_rate_hz)"/>
++    <arg name="mpc_speed_source" value="$(var mpc_speed_source)"/>
++    <arg name="mpc_heading_robust" value="$(var mpc_heading_robust)"/>
++    <arg name="mpc_history_prediction" value="$(var mpc_history_prediction)"/>
++  </include>
+   <!-- sim -> SIM config (racecar_f110.ini + veh_dyn_info); real hardware -> CAR. Folder name == racecar_version. -->
+   <let name="racecar_version" value="SIM" if="$(var sim)"/>
+   <let name="racecar_version" value="CAR" unless="$(var sim)"/>
+@@ -215,14 +223,18 @@
+     <!-- Integrated MPC: replaces PP steering AND legacy speed control. FTGONLY still runs FTG;
+          behavior_strategy, simple_mux, estop and VESC paths are unchanged. -->
+     <param from="$(find-pkg-share stack_master)/config/mpc_car.yaml"/>
+-    <!-- speed profile overlay: config/mpc_profile_<mpc_profile>.yaml (unknown name -> launch fails) -->
++    <!-- Existing staged files contribute only the operator-approved speed ceiling. -->
+     <param from="$(find-pkg-share stack_master)/config/mpc_profile_$(var mpc_profile).yaml"/>
++    <!-- Final c16bced controller settings load last, so speed profiles cannot alter N,
++         horizon, weights, VESC response compensation or physical limits. -->
++    <param from="$(find-pkg-share stack_master)/config/mpc_profile_obstacle_1s.yaml"/>
+     <param name="mpc_speed_source" value="$(var mpc_speed_source)" type="str"/>
+     <param name="mpc_heading_robust" value="$(var mpc_heading_robust)" type="bool"/>
+     <param name="mpc_history_prediction" value="$(var mpc_history_prediction)" type="bool"/>
+     <param name="control_loop_rate_hz" value="$(var mpc_rate_hz)" type="int"/>
+-    <param name="mpc_deadline_s" value="$(eval '0.8 / $(var mpc_rate_hz)')" type="float"/>
+-    <param name="mpc_solver_time_limit_s" value="$(eval '0.4 / $(var mpc_rate_hz)')" type="float"/>
++    <param name="mpc_deadline_s" value="0.020" type="float"/>
++    <param name="mpc_solver_time_limit_s" value="0.020" type="float"/>
++    <param name="mpc_final_vehicle_config" value="true" type="bool"/>
+     <param name="lateral_controller" value="MPC" type="str"/>
+     <env name="PYTHONPATH" value="$(var mpc_pydeps):$(env PYTHONPATH '')"/>
+   </node>
+diff --git a/stack_master/scripts/clean_map_png.py b/stack_master/scripts/clean_map_png.py
+index ca8e52f..106e3c9 100755
+--- a/stack_master/scripts/clean_map_png.py
++++ b/stack_master/scripts/clean_map_png.py
+@@ -15,7 +15,11 @@ WHAT IT DOES (all in pixel space; size, resolution and origin are unchanged,
+ so <map>.yaml and the .pbstream stay aligned)
+   1. free = pixel > free_thresh (map_server semantics: p_occ < 0.196 -> >205)
+   2. small closing to bridge single-pixel speckle gaps in the walls' interior
+-  3. keep only the largest connected free region (drops beam streaks / blobs)
++  2b. wall barrier: pixels darker than --wall-thresh (dilated by --wall-dilate)
++      are removed again AFTER the closing, so free space can never leak through
++      a wall into the laser fans outside the track (11_30_1 bug)
++  3. keep only the largest 4-connected free region (drops beam streaks / blobs),
++     then give back the barrier dilation margin up to the real wall
+   4. fill holes smaller than --min-hole (m^2); keeps the infield island
+   5. smooth the outline (blur + re-threshold) and open away thin spurs
+   6. verify topology: the track must be ONE region with exactly ONE hole
+@@ -30,6 +34,7 @@ USAGE
+   python3 clean_map_png.py 11_16_3 --preview       # also write <map>_clean_preview.png
+   python3 clean_map_png.py /path/to/map_dir/name   # explicit path (no extension)
+   options: --free-thresh 205 --min-hole 0.5 --smooth 2 --close 1 --dry-run
++           --wall-thresh 185 --wall-dilate 1   (--wall-thresh 0 = old leaky behaviour)
+ """
+ import argparse
+ import os
+@@ -64,8 +69,8 @@ def read_resolution(yaml_path):
+     return 0.05
+ 
+ 
+-def largest_component(mask):
+-    n, lab, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=8)
++def largest_component(mask, connectivity=8):
++    n, lab, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=connectivity)
+     if n <= 1:
+         return mask
+     idx = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
+@@ -128,6 +133,9 @@ def main():
+     ap.add_argument('--close', type=int, default=1, help='closing radius px before component pick (0=off)')
+     ap.add_argument('--min-hole', type=float, default=0.5, help='fill holes smaller than this many m^2')
+     ap.add_argument('--smooth', type=int, default=2, help='outline smoothing radius px (0=off)')
++    ap.add_argument('--wall-thresh', type=int, default=185,
++                    help='pixel < this is wall and is never crossed (0=off, old behaviour)')
++    ap.add_argument('--wall-dilate', type=int, default=1, help='wall barrier dilation radius px')
+     ap.add_argument('--preview', action='store_true', help='write <map>_clean_preview.png (raw | clean)')
+     ap.add_argument('--dry-run', action='store_true', help='do not overwrite <map>.png')
+     a = ap.parse_args()
+@@ -151,7 +159,19 @@ def main():
+     if a.close > 0:
+         k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * a.close + 1,) * 2)
+         free = cv2.morphologyEx(free, cv2.MORPH_CLOSE, k)
+-    track = largest_component(free)
++    if a.wall_thresh > 0:
++        wall = np.where(img < a.wall_thresh, 255, 0).astype(np.uint8)
++        not_wall = cv2.bitwise_not(wall)
++        if a.wall_dilate > 0:
++            kw = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * a.wall_dilate + 1,) * 2)
++            wall = cv2.dilate(wall, kw)
++        free = cv2.bitwise_and(free, cv2.bitwise_not(wall))
++        track = largest_component(free, connectivity=4)
++        if a.wall_dilate > 0:
++            # give back the barrier margin, but never onto the wall itself
++            track = cv2.bitwise_and(cv2.dilate(track, kw), not_wall)
++    else:
++        track = largest_component(free)
+     track, _ = fill_small_holes(track, a.min_hole / (res * res))
+ 
+     if a.smooth > 0:
+@@ -159,7 +179,7 @@ def main():
+         track = np.where(cv2.GaussianBlur(track, (k * 2 + 1,) * 2, 0) > 127, 255, 0).astype(np.uint8)
+         ko = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))
+         track = cv2.morphologyEx(track, cv2.MORPH_OPEN, ko)
+-        track = largest_component(track)
++        track = largest_component(track, connectivity=4 if a.wall_thresh > 0 else 8)
+         track, _ = fill_small_holes(track, a.min_hole / (res * res))
+ 
+     holes = count_holes(track)
+diff --git a/stack_master/scripts/simple_mux_node.py b/stack_master/scripts/simple_mux_node.py
+index 77fc3c9..6301fe7 100755
+--- a/stack_master/scripts/simple_mux_node.py
++++ b/stack_master/scripts/simple_mux_node.py
+@@ -29,6 +29,9 @@ class SimpleMuxNode(Node):
+         self.declare_parameter('rate_hz',                        50.0)
+         self.declare_parameter('joy_max_speed',                  4.0)
+         self.declare_parameter('joy_max_steer',                  0.4)
++        # physical pad steering axis: 0 = left stick X (push right -> axes<0 -> right turn).
++        # The keyboard source (/joy_keyboard) keeps axes[3].
++        self.declare_parameter('joy_steer_axis',                 0)
+         self.declare_parameter('joy_freshness_threshold',        1.0)
+         self.declare_parameter('servo_min',                      0.15)
+         self.declare_parameter('servo_max',                      0.85)
+@@ -66,6 +69,10 @@ class SimpleMuxNode(Node):
+         self.use_estop = p('use_estop')
+         self.max_speed               = p('joy_max_speed')
+         self.max_steer               = p('joy_max_steer')
++        self.joy_steer_axis          = int(p('joy_steer_axis'))
++        if joy_topic != '/joy':
++            # re-published pads (mapping_joy_node -> /joy_mapping) already put steering in axes[3]
++            self.joy_steer_axis = 3
+         self.joy_freshness_threshold = p('joy_freshness_threshold')
+ 
+         servo_offset = p('steering_angle_to_servo_offset')
+@@ -209,33 +216,35 @@ class SimpleMuxNode(Node):
+     def _joy_cb(self, msg):
+         # physical pad: honoured only while joy is the selected source
+         if not self.use_keyboard:
+-            self._handle_joy(msg)
++            self._handle_joy(msg, self.joy_steer_axis)
+ 
+     def _joy_keyboard_cb(self, msg):
+         # keyboard_joy_node: honoured only while keyboard is the selected source
+         if self.use_keyboard:
+-            self._handle_joy(msg)
++            self._handle_joy(msg, 3)
+ 
+-    def _joy_to_drive(self, msg):
+-        # legacy manual mapping, unchanged: left stick Y x joy_max_speed, right stick X x joy_max_steer
++    def _joy_to_drive(self, msg, steer_axis=3):
++        # speed unchanged: left stick Y x joy_max_speed. Steering: axes[steer_axis] x joy_max_steer
++        # (ROS joy: stick left = +1 = left turn, stick right = -1 = right turn; centre 0 = straight).
+         drive = AckermannDriveStamped()
+         drive.header.stamp = self.get_clock().now().to_msg()
+-        drive.drive.steering_angle = msg.axes[3] * self.max_steer if len(msg.axes) > 3 else 0.0
++        drive.drive.steering_angle = (msg.axes[steer_axis] * self.max_steer
++                                      if 0 <= steer_axis < len(msg.axes) else 0.0)
+         drive.drive.speed          = msg.axes[1] * self.max_speed  if len(msg.axes) > 1 else 0.0
+         return drive
+ 
+-    def _handle_joy(self, msg):
++    def _handle_joy(self, msg, steer_axis=3):
+         if self.safety_mode:     # A latches the E-stop; LB manual / RB autodrive via the gate
+             self.gate.on_joy(msg.buttons, self._now_s())
+             self._flush_gate_events()
+             if self.gate.host == 'humandrive':
+-                self.human_drive = self._joy_to_drive(msg)
++                self.human_drive = self._joy_to_drive(msg, steer_axis)
+             return
+         use_human = msg.buttons[4] if len(msg.buttons) > 4 else False
+         use_auto  = msg.buttons[5] if len(msg.buttons) > 5 else False
+ 
+         if use_human:
+-            self.human_drive   = self._joy_to_drive(msg)
++            self.human_drive   = self._joy_to_drive(msg, steer_axis)
+             self.current_host  = 'humandrive'
+         elif use_auto:
+             self.current_host = 'autodrive'
