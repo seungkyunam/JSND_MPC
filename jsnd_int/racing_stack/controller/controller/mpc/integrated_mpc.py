@@ -46,11 +46,17 @@ class IntegratedConfig(MPCConfig):
     # linearisation/feed-forward reference sampled steer_preview_s*v ahead.
     ZERO_ALLOWED = ('brake_lead_s', 'speed_response_tau_s', 'steer_preview_s',
                     'time_weighted_accel_cost', 'time_scaled_objective',
-                    'terminal_speed_mps')
+                    'terminal_speed_mps', 'cap_lead_uses_tau')
     brake_lead_s: float = 0.
     # First-order VESC/plant speed-loop response.  It is used both to anticipate
     # curvature braking and to convert MPC acceleration to a speed setpoint.
     speed_response_tau_s: float = 0.
+    # Step 57: True (previous behaviour) shifts the curvature caps by
+    # max(brake_lead_s, speed_response_tau_s)*v. The setpoint conversion already adds
+    # tau*a, so with the measured tau (0.25 s) the lag was compensated twice and the
+    # caps dropped ~0.75 m early (11_30_1 sim: 5.1 s vs 4.8 s). False = caps lead by
+    # brake_lead_s only; tau still drives the setpoint conversion and the envelope.
+    cap_lead_uses_tau: bool = True
     steer_preview_s: float = 0.
     # Opt-in until command/pose delay is measured: equal stage penalties charge
     # the 20 ms executed action as much as a 50 ms future action (postponement).
@@ -64,7 +70,8 @@ class IntegratedConfig(MPCConfig):
     def __post_init__(self):
         super().__post_init__()
         if (type(self.time_weighted_accel_cost) is not bool
-                or type(self.time_scaled_objective) is not bool):
+                or type(self.time_scaled_objective) is not bool
+                or type(self.cap_lead_uses_tau) is not bool):
             raise ValueError('objective scaling flags must be boolean')
         if self.braking_preview_ratio > 1.:
             raise ValueError('braking preview cannot exceed maximum deceleration')
@@ -330,7 +337,7 @@ class IntegratedMPC:
         # curvature factor. Lateral cap = sqrt(Y/|kappa|) (a_long = 0 at the limit).
         kappa = np.maximum(abs(curvature), 1e-6)
         lateral_cap = np.sqrt(c.lateral_plan_fraction*c.max_lateral_accel/kappa)
-        brake_lead_s = max(c.brake_lead_s, c.speed_response_tau_s)
+        brake_lead_s = max(c.brake_lead_s, c.speed_response_tau_s) if c.cap_lead_uses_tau else c.brake_lead_s
         if brake_lead_s > 0.:
             # Apply the measured speed-loop delay to the same curvature envelope
             # used by the optimizer.  max() avoids double-counting a legacy lead.

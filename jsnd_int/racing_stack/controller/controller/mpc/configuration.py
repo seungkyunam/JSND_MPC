@@ -57,6 +57,7 @@ MPC_DEFAULTS = {
     # Step 47 (integrated only; 0 = previous behaviour)
     'mpc_brake_lead_s': 0.,
     'mpc_speed_response_tau_s': 0.,
+    'mpc_cap_lead_uses_tau': True,   # step 57: False = curvature caps lead by mpc_brake_lead_s only
     'mpc_steer_preview_s': 0.,
     'mpc_time_weighted_accel_cost': False,
     'mpc_time_scaled_objective': False,
@@ -117,6 +118,7 @@ def make_config(values, wheelbase, wheelbase_explicit, loop_rate):
         max_heading_error=values['mpc_max_heading_error_rad'],
         brake_lead_s=float(values['mpc_brake_lead_s']),
         speed_response_tau_s=float(values['mpc_speed_response_tau_s']),
+        cap_lead_uses_tau=bool(values['mpc_cap_lead_uses_tau']),
         steer_preview_s=float(values['mpc_steer_preview_s']),
         time_weighted_accel_cost=values['mpc_time_weighted_accel_cost'],
         time_scaled_objective=values['mpc_time_scaled_objective'],

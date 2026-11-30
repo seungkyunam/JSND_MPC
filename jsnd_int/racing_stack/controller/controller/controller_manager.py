@@ -143,7 +143,7 @@ class ControllerManager(Node):
             if bool(self._get_param('mpc_final_vehicle_config', False)):
                 expected = {
                     'dt': .02, 'horizon': 10, 'preview_dt': .98/9,
-                    'speed_response_tau_s': .12, 'q_position': 20.,
+                    'speed_response_tau_s': .25, 'q_position': 20.,
                     'q_heading': 16., 'q_speed': 20., 'r_steer': .2,
                     'r_rate': 3., 'r_accel': .05, 'deadline': .02,
                     'solver_time_limit': .02,
