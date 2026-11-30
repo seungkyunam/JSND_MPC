@@ -15,7 +15,12 @@ controller_manager:
     mpc_q_speed: 20.0
     mpc_r_accel: 0.05
     mpc_braking_recovery_max_mps: 1.0
-    mpc_lateral_plan_fraction: 0.85
+    # Step 58 (15:03 7p0 log, post-Step 57): laps 17.0/10.1 s, 6 manual takeovers, all STOP/
+    # envelope events at s~7-9 (kappa 1.12). Plan ay 4.5*0.85=3.8 > real-car demonstrated ~3.3 and
+    # kinematic steer L*kappa=0.35 of 0.4 rad -> slip + steering saturation -> wide corner.
+    # 0.78 -> plan ay 3.5. Sim (11_30_1, tau.28/dec2.8): lap +0.10 s, max |d| 0.124->0.074 m.
+    # Previous: 0.85. VESC/steer/estop limits unchanged.
+    mpc_lateral_plan_fraction: 0.78
     # Step 57 (11_30_1 7p0 logs 14:27/14:37): VESC current braking (brake_current_max 10 A,
     # unchanged) measured 2.0 m/s^2 p50 / 2.5-2.9 p90 and tau~0.25-0.3 s, but the plan
     # assumed 5 m/s^2 and tau 0.12 -> corner-2 entry overspeed -> braking/tracking envelope
