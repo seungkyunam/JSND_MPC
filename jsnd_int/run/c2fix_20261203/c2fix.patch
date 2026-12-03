@@ -1,0 +1,96 @@
+--- a/controller/controller/combined/src/Controller.py
++++ b/controller/controller/combined/src/Controller.py
+@@ -354,6 +354,25 @@
+         return (not status.startswith(self.HARD_STOP_PREFIXES) and self.mpc_stop_ticks <= self.mpc_fallback_max_ticks and self.mpc_speed_cmd is not None
+                 and self.mpc_speed_cmd > 0.0 and measured > self.STANDSTILL_NOISE_MPS)
+ 
++    def _mpc_stop_steering(self, result, measured, rear, waypoints):
++        """Steering while the MPC requests STOP (speed still ramps down unchanged).
++        12-03 (bag 145528): holding and then recentering to 0 while still rolling at
++        1-2.5 m/s in corner 2 (needed L*kappa -0.2..-0.3) drove the car 0.2-0.3 m further
++        out every time. While moving on a valid pose, follow the local path with the
++        rate-limited pure pursuit used by envelope recovery; at standstill or on a hard
++        stop (input/behaviour failure) keep the previous hold/recenter behaviour."""
++        status = str(getattr(result, 'status', ''))
++        if measured > self.STANDSTILL_NOISE_MPS and not status.startswith(self.HARD_STOP_PREFIXES):
++            try:
++                steering = self._envelope_recovery_steering(rear, waypoints)
++                if np.isfinite(steering):
++                    return steering
++            except (ValueError, IndexError, TypeError):
++                pass
++        if self._mpc_soft_stop(measured):
++            return float(self.curr_steering_angle)  # hold during the soft-stop ramp (no corner jolt)
++        return self._mpc_recenter_steering()
++
+     def _mpc_recenter_steering(self):
+         """Steering while the MPC requests STOP: move the last applied steering toward 0
+         at the configured rate limit. Holding it forever (previous behaviour) kept the
+@@ -451,7 +470,10 @@
+         # force 0 downstream; TRAILING and all other STOP reasons are unchanged.
+         recovery = (not result.success and self.mpc_envelope_recovery_speed_mps > 0.0
+                     and self.mpc_trailing_cap is None
+-                    and str(result.status).endswith(':outside_heading_envelope')
++                    and (str(result.status).endswith(':outside_heading_envelope')
++                         # 12-03 (bag 145528, corner 2): the MEASURED pose is inside the
++                         # envelope, only the return plan's prediction is not -> same creep.
++                         or str(result.status).startswith('nonlinear_prediction_outside_envelope'))
+                     and measured <= self.mpc_envelope_recovery_speed_mps + 0.1)
+         if recovery:
+             result = dataclasses.replace(result, status='envelope_recovery:' + str(result.status))
+@@ -466,10 +488,8 @@
+                     rear.reshape(1, 3))
+         if result.success:
+             steering = result.steering
+-        elif self._mpc_soft_stop(measured):
+-            steering = float(self.curr_steering_angle)  # hold during the soft-stop ramp (no corner jolt)
+         else:
+-            steering = self._mpc_recenter_steering()
++            steering = self._mpc_stop_steering(result, measured, rear, waypoints)
+         self.record_applied_steering(steering, published=False)
+         speed_cmd = self._mpc_speed_command(result, measured)
+         if self.mpc_trailing_cap is not None:
+--- a/controller/controller/controller_manager.py
++++ b/controller/controller/controller_manager.py
+@@ -146,7 +146,7 @@
+                     'speed_response_tau_s': .25, 'q_position': 20.,
+                     'q_heading': 16., 'q_speed': 20., 'r_steer': .2,
+                     'r_rate': 3., 'r_accel': .05, 'deadline': .02,
+-                    'solver_time_limit': .02,
++                    'solver_time_limit': .015,  # 12-03: 5 ms left for the nonlinear checks inside dt
+                 }
+                 wrong = [f'{name}={getattr(config, name)!r}' for name, value in expected.items()
+                          if not np.isclose(getattr(config, name), value, rtol=0., atol=1e-9)]
+--- a/stack_master/launch/race.launch.xml
++++ b/stack_master/launch/race.launch.xml
+@@ -233,7 +233,7 @@
+     <param name="mpc_history_prediction" value="$(var mpc_history_prediction)" type="bool"/>
+     <param name="control_loop_rate_hz" value="$(var mpc_rate_hz)" type="int"/>
+     <param name="mpc_deadline_s" value="0.020" type="float"/>
+-    <param name="mpc_solver_time_limit_s" value="0.020" type="float"/>
++    <param name="mpc_solver_time_limit_s" value="0.015" type="float"/>
+     <param name="mpc_final_vehicle_config" value="true" type="bool"/>
+     <param name="lateral_controller" value="MPC" type="str"/>
+     <env name="PYTHONPATH" value="$(var mpc_pydeps):$(env PYTHONPATH '')"/>
+--- a/stack_master/config/mpc_profile_obstacle_1s.yaml
++++ b/stack_master/config/mpc_profile_obstacle_1s.yaml
+@@ -20,14 +20,17 @@
+     # kinematic steer L*kappa=0.35 of 0.4 rad -> slip + steering saturation -> wide corner.
+     # 0.78 -> plan ay 3.5. Sim (11_30_1, tau.28/dec2.8): lap +0.10 s, max |d| 0.124->0.074 m.
+     # Previous: 0.85. VESC/steer/estop limits unchanged.
+-    mpc_lateral_plan_fraction: 0.78
++    # 2026-12-03 corner2 fix (bag 145528): entry v@s7.2 2.4-3.1 with d +0.3 -> stop 5/7.
++    # Plan ay 0.78->0.72 (3.5->3.24 m/s^2) and decel 3.0->2.5 (VESC measured p50 2.0/p90 2.5)
++    # so braking starts earlier and the corner-2 apex cap is reachable. Tightening only.
++    mpc_lateral_plan_fraction: 0.72
+     # Step 57 (11_30_1 7p0 logs 14:27/14:37): VESC current braking (brake_current_max 10 A,
+     # unchanged) measured 2.0 m/s^2 p50 / 2.5-2.9 p90 and tau~0.25-0.3 s, but the plan
+     # assumed 5 m/s^2 and tau 0.12 -> corner-2 entry overspeed -> braking/tracking envelope
+     # STOP chain -> stop in the corner (laps 9.4/16.5 s). Previous: decel 5.0 (mpc_car.yaml),
+     # tau 0.12 (mpc_car.yaml), brake_lead 0.08, tau also shifted the curvature caps.
+     mpc_brake_lead_s: 0.10
+-    mpc_max_decel_mps2: 3.0
++    mpc_max_decel_mps2: 2.5
+     mpc_speed_response_tau_s: 0.25
+     mpc_cap_lead_uses_tau: false
+     mpc_steer_preview_s: 0.03
