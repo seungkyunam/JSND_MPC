@@ -37,12 +37,34 @@ cd JSND_MPC
 기존 test0로 주행할 때는 생략한다. 새 맵은 사용하지 않은 이름을 정한다. 각 터미널에서 저장소 루트로 이동하고 ROS 환경과 `source install/setup.bash`를 적용한다.
 
 ```bash
-ros2 run joy joy_node    # 터미널 1, /joy 발행자가 없을 때만 실행
+ros2 run joy joy_node --ros-args -p autorepeat_rate:=20.0  # 터미널 1, /joy 발행자는 하나만
 ./mapping.sh track01     # 터미널 2
-./save_map.sh track01    # 터미널 3, 정차 후 한 번만 실행
 ```
 
-맵핑은 LT를 누르면 전진(기본 1 m/s), 놓으면 정지하며 오른쪽 스틱으로 조향한다. 자율주행용 A 래치가 적용되지 않는다. 바퀴를 띄워 축과 정지를 확인하고 물리 차단 장치를 준비한다.
+### 맵핑 조작 및 재승인
+
+**시작할 때는 정지 잠금 상태다.** 물리 차단 장치를 준비하고 바퀴를 띄운 채 첫 시험을 한다. `ros2 topic echo /joy`로 패드 축과 버튼을 확인한다. 두 스틱을 중앙에 놓고 모든 버튼을 뗀다. /joy와 /vesc/odom이 정상이고 바퀴가 1초 이상 정지한 상태에서 잠금 후 2초 이상 기다린 뒤 터미널 3에서 승인한다.
+
+```bash
+ros2 service call /simple_mux/reset_estop std_srvs/srv/Trigger '{}'
+ros2 topic echo --once /simple_mux/active_host
+```
+
+성공 후 중립에서 host는 none이다. 이제 **트리거나 LB를 누르지 않고 스틱만 움직이면 구동된다.** 공통 MUX의 안내에 나오는 RB 승인은 맵핑에 사용하지 않는다.
+
+| 입력 | 맵핑 동작 |
+|---|---|
+| 왼쪽 스틱 위·아래 (axes[1]) | 전진·후진 비례 제어, 기본 한도 ±1.0 m/s |
+| 왼쪽 스틱 중립 | 속도 명령 0, 정차 중에도 조향 가능 |
+| 오른쪽 스틱 좌·우 (axes[3]) | 비례 조향, 중립에서 중앙 복귀 |
+| A (buttons[0]) | 비상 정지 및 잠금 |
+| RB, LT | 자율주행 전환 및 구동 기능 없음 |
+
+두 축 모두 /joy 기준 중앙 10%를 무시하고 나머지 구간을 선형 변환한다. /joy 또는 /vesc/odom 입력이 0.2초 이상 끊기거나 오래된 입력이 들어오면 정지 잠금을 요청한다. **A를 놓거나 통신이 복구돼도 중립에서 위 서비스로 다시 승인해야 한다.** 중립 복귀만으로 정지한 경우에는 재승인 없이 움직일 수 있다.
+
+실차에서는 /vesc/ackermann_cmd의 부호와 바퀴 방향, 조향 방향, 중립 정지, A, 패드 연결 해제와 재연결을 모두 확인한다. ROS 드라이버는 음수 ERPM과 방향 전환 제동을 지원한다. 실제 VESC 펌웨어의 후진 허용 여부와 수신기 단절 시 마지막 입력을 계속 송신하는지는 장치별로 확인한다. 정지하지 않으면 물리 차단 후 주행을 중단한다. 방향을 바꿀 때는 먼저 중립에서 완전히 정차한다.
+
+맵 저장은 정차하고 A로 잠근 뒤 터미널 3에서 `./save_map.sh track01`을 한 번만 실행한다.
 
 저장 명령은 /goal_pose로 활성 세션에 종료 요청만 보낸다. 파일명은 mapping 시작 인자가 결정한다. 저장 및 재빌드 로그와 `install/stack_master/share/stack_master/maps/track01/`의 pbstream·png·yaml을 확인한다. 맵핑과 별도 joy_node를 종료한 뒤 `./waypoint.sh track01`을 실행한다. global_waypoints.json, speed_scaling.yaml, ot_sectors.yaml까지 확인한다. 새 맵이 install에만 있으면 재빌드 전에 같은 이름의 새 소스 폴더 `stack_master/maps/track01/`로 복사한다.
 
