@@ -14,30 +14,6 @@ class Controller:
     """ROS-independent orchestration and safety handling for integrated LTV-MPC."""
 
     def __init__(self,
-                t_clip_min,
-                t_clip_max,
-                m_l1,
-                q_l1,
-
-                curvature_factor,
-
-                KP,
-                KI,
-                KD,
-                heading_error_thres,
-                steer_gain_for_speed,
-
-                future_constant,
-
-                speed_lookahead,
-                lat_err_coeff,
-                acc_scaler_for_steer,
-                dec_scaler_for_steer,
-                start_scale_speed,
-                end_scale_speed,
-                downscale_factor,
-                speed_lookahead_for_steer,
-
                 trailing_gap,
                 trailing_vel_gain,
                 trailing_p_gain,
@@ -49,28 +25,12 @@ class Controller:
                 static_crawl_speed_mps,
 
                 loop_rate,
-                wheelbase,
-
-                speed_factor_for_lat_err,
-                speed_factor_for_curvature,
-
-                speed_diff_thres,
-                start_speed,
-                start_curvature_factor,
-
-                AEB_thres,
-
-                converter,
-
-                predict_pub=None,
                 logger_info=logging.info,
                 logger_warn=logging.warning,
-                lateral_controller="PP",
                 lateral_mpc=None,
                 pose_to_rear_axle_m=0.0,
                 mpc_cmd_max_lead_mps=0.5,
                 mpc_cmd_accel_lead_mps=0.0,
-                mpc_speed_source="integrated",
                 mpc_plan_lateral_accel_limit=4.5,
                 mpc_fallback_max_ticks=10,
                 mpc_latency_comp_s=0.0,
@@ -80,38 +40,6 @@ class Controller:
                 mpc_envelope_recovery_speed_mps=0.5,
                 mpc_accel_jerk_mps3=0.0,
             ):
-
-        # Parameters from manager
-        self.t_clip_min = t_clip_min
-        self.t_clip_max = t_clip_max
-        self.m_l1 = m_l1
-        self.q_l1 = q_l1
-        self.speed_lookahead = speed_lookahead
-        self.lat_err_coeff = lat_err_coeff
-        self.acc_scaler_for_steer = acc_scaler_for_steer
-        self.dec_scaler_for_steer = dec_scaler_for_steer
-        self.start_scale_speed = start_scale_speed
-        self.end_scale_speed = end_scale_speed
-        self.downscale_factor = downscale_factor
-        self.speed_lookahead_for_steer = speed_lookahead_for_steer
-
-        # marker publisher injected by the manager (ROS2: a Node-created publisher)
-        self.predict_pub = predict_pub
-
-        # L1 dist calc param
-        self.curvature_factor = curvature_factor
-
-        self.speed_factor_for_lat_err = speed_factor_for_lat_err
-        self.speed_factor_for_curvature = speed_factor_for_curvature
-
-        self.KP = KP
-        self.KI = KI
-        self.KD = KD
-        self.heading_error_thres = heading_error_thres
-        self.steer_gain_for_speed = steer_gain_for_speed
-
-        self.future_constant = future_constant
-
         self.trailing_gap = trailing_gap
         self.trailing_vel_gain = trailing_vel_gain
         self.trailing_p_gain = trailing_p_gain
@@ -123,12 +51,9 @@ class Controller:
         self.static_crawl_speed_mps = static_crawl_speed_mps
 
         self.loop_rate = loop_rate
-        self.AEB_thres = AEB_thres
-        self.converter = converter
 
         # Parameters in the controller
         self.curr_steering_angle = 0
-        self.idx_nearest_waypoint = None  # index of nearest waypoint to car
         self.track_length = None
         self.gap = None
         self.gap_should = None
@@ -138,25 +63,11 @@ class Controller:
         self.i_gap = 0
         self.trailing_command = 2
         self.static_stop_latched = False
-        self.speed_command = None
-        self.last_valid_speed = 0
-        self.curvature_waypoints = 0
         self.current_steer_command = 0
         self.yaw_rate = 0
 
         self.logger_info = logger_info
         self.logger_warn = logger_warn
-
-        self.speed_diff_thres = speed_diff_thres
-        self.start_speed = start_speed
-        self.start_curvature_factor = start_curvature_factor
-
-        self.wheelbase = wheelbase
-
-        self.start_mode = False
-        self.future_lat_err = 0.0
-        self.future_lat_e_norm = 0.0
-        self.boost_mode = False
 
         # The integrated speed-and-steering MPC is the only autonomous controller.
         if lateral_mpc is None:
@@ -177,9 +88,6 @@ class Controller:
         self.mpc_accel_jerk_mps3 = max(0.0, float(mpc_accel_jerk_mps3))
         self.mpc_applied_accel = 0.0
         self.mpc_cmd_lead = self.mpc_cmd_max_lead_mps  # step 53: lead actually applied last tick
-        if mpc_speed_source != "integrated":
-            raise ValueError("Only integrated MPC speed control is supported")
-        self.mpc_speed_source = "integrated"
         self.mpc_plan_lateral_accel_limit = float(mpc_plan_lateral_accel_limit)
         self.mpc_fallback_max_ticks = int(mpc_fallback_max_ticks)
         # Pose/actuation dead time the MPC state is predicted over (PP: future_constant).

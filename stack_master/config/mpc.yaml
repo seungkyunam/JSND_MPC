@@ -9,7 +9,6 @@ controller_manager:
     measure: true
     control_loop_rate_hz: 50
     wheelbase: 0.324
-    mpc_speed_source: integrated
     mpc_final_vehicle_config: true
     mpc_geometry_confirmed: true
     mpc_pose_to_rear_axle_m: 0.0

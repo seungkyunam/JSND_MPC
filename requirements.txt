@@ -38,6 +38,8 @@ pyserial
 # scipy is pinned here because the verified env had a pip scipy shadowing the
 # conda one. If you prefer the conda build, move this to environment.yml instead.
 scipy==1.17.1
+osqp>=1.0,<2
+pybind11>=2.10
 
 # --- Listed in INSTALL.md A5 but ABSENT from the verified-working env ---
 # The build succeeded without them, so they are commented out. Uncomment if a

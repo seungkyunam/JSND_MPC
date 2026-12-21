@@ -17,7 +17,7 @@ from frenet_conversion.frenet_converter import FrenetConverter
 from geometry_msgs.msg import Point
 from nav_msgs.msg import Odometry
 from sensor_msgs.msg import Imu
-from std_msgs.msg import Float32, Bool, String
+from std_msgs.msg import Float32, String
 from tf_transformations import euler_from_quaternion, quaternion_from_euler
 from visualization_msgs.msg import Marker, MarkerArray
 
@@ -26,19 +26,12 @@ from controller.ftg.ftg import FTG
 from controller.mpc.config import MPC_DEFAULTS, make_config
 
 
-# tunable L1 params (ROS1 controller.cfg / dyn_controller). All consumed by the
-# Controller; live-tunable + saved to controller.yaml.
-L1_PARAMS = [
-    't_clip_min', 't_clip_max', 'm_l1', 'q_l1', 'speed_lookahead', 'lat_err_coeff',
-    'acc_scaler_for_steer', 'dec_scaler_for_steer', 'start_scale_speed',
-    'end_scale_speed', 'downscale_factor', 'speed_lookahead_for_steer',
+# Non-MPC runtime parameters that remain live-tunable and saveable.
+CONTROL_PARAMS = [
     'trailing_gap', 'trailing_vel_gain', 'trailing_p_gain', 'trailing_i_gain',
     'trailing_d_gain', 'blind_trailing_speed', 'static_target_hold_sec',
     'static_min_standoff_m', 'static_resume_hysteresis_m',
-    'static_crawl_speed_mps', 'curvature_factor',
-    'speed_factor_for_lat_err', 'speed_factor_for_curvature', 'KP', 'KI', 'KD',
-    'heading_error_thres', 'steer_gain_for_speed', 'future_constant', 'AEB_thres',
-    'speed_diff_thres', 'start_speed', 'start_curvature_factor',
+    'static_crawl_speed_mps',
 ]
 
 # FTG params live-tunable via rqt (controller.yaml). Mapped onto the FTG instance
@@ -54,7 +47,7 @@ class ControllerManager(Node):
     """ROS adapter for the integrated speed-and-steering LTV-MPC.
 
     Subscribes /behavior_strategy, /car_state/odom, /imu/data,
-    /car_state/odom_frenet, /scan, /vesc/odom, /save_start_traj.
+    /car_state/odom_frenet, /scan and /vesc/odom.
     Publishes the ackermann command (default high_level/ackermann_cmd -> simple_mux),
     plus lookahead/future/trailing/l1 visualization.
     """
@@ -113,9 +106,6 @@ class ControllerManager(Node):
         self.mux_host = None
         self.mux_host_time = None
         self.mpc_mux_host_timeout_s = float(self._get_param('mpc_mux_host_timeout_s', 0.25))
-        self.mpc_speed_source = str(mpc_values['mpc_speed_source'])
-        if self.mpc_speed_source != 'integrated':
-            raise ValueError('steering-only/JSND speed mode was removed; mpc_speed_source must be integrated')
         heading = mpc_values['mpc_heading_robust']
         history = mpc_values['mpc_history_prediction']
         if heading and not history:
@@ -149,8 +139,7 @@ class ControllerManager(Node):
             default_yaml = ''
         self.save_yaml_path = self._get_param('save_yaml_path', default_yaml)
 
-        # load all L1 params into members (startup-apply; mirror ROS1 init)
-        for p in L1_PARAMS:
+        for p in CONTROL_PARAMS:
             setattr(self, p, self._get_param(p))
 
         # Publishers (ROS1 topic names kept)
@@ -214,7 +203,6 @@ class ControllerManager(Node):
         self.create_subscription(Odometry, '/car_state/odom_frenet', self.car_state_frenet_cb, 10)
         self.create_subscription(LaserScan, '/scan', self.scan_cb, qos_profile_sensor_data)
         self.create_subscription(Odometry, '/vesc/odom', self.vesc_odom_cb, 10)
-        self.create_subscription(Bool, '/save_start_traj', self.save_start_traj_cb, 10)
         # global waypoints to build the FrenetConverter + Controller lazily
         self.create_subscription(WpntArray, '/global_waypoints', self.global_wpnts_cb, 10)
 
@@ -256,31 +244,17 @@ class ControllerManager(Node):
         self.track_length = data.wpnts[-1].s_m
         self.converter = FrenetConverter(self.waypoints[:, 0], self.waypoints[:, 1])
         self.controller = Controller(
-            self.t_clip_min, self.t_clip_max, self.m_l1, self.q_l1,
-            self.curvature_factor,
-            self.KP, self.KI, self.KD, self.heading_error_thres, self.steer_gain_for_speed,
-            self.future_constant,
-            self.speed_lookahead, self.lat_err_coeff, self.acc_scaler_for_steer,
-            self.dec_scaler_for_steer, self.start_scale_speed, self.end_scale_speed,
-            self.downscale_factor, self.speed_lookahead_for_steer,
             self.trailing_gap, self.trailing_vel_gain, self.trailing_p_gain,
             self.trailing_i_gain, self.trailing_d_gain, self.blind_trailing_speed,
             self.static_min_standoff_m, self.static_resume_hysteresis_m,
             self.static_crawl_speed_mps,
-            self.loop_rate, self.wheelbase,
-            self.speed_factor_for_lat_err, self.speed_factor_for_curvature,
-            self.speed_diff_thres, self.start_speed, self.start_curvature_factor,
-            self.AEB_thres,
-            self.converter,
-            predict_pub=self.predict_pub,
+            self.loop_rate,
             logger_info=self.get_logger().info,
             logger_warn=self.get_logger().warning,
-            lateral_controller='MPC',
             lateral_mpc=self.lateral_mpc,
             pose_to_rear_axle_m=self.pose_to_rear_axle_m,
             mpc_cmd_max_lead_mps=self.mpc_cmd_max_lead_mps,
             mpc_cmd_accel_lead_mps=self.mpc_cmd_accel_lead_mps,
-            mpc_speed_source=self.mpc_speed_source,
             mpc_plan_lateral_accel_limit=float(self.mpc_values['mpc_plan_lateral_accel_limit_mps2']),
             mpc_fallback_max_ticks=max(1, int(round(float(self.mpc_values['mpc_fallback_max_s']) * self.loop_rate))),
             mpc_latency_comp_s=float(self.mpc_values['mpc_latency_comp_s']),
@@ -296,11 +270,6 @@ class ControllerManager(Node):
         self.get_logger().info(f"[{self.name}] initialized FrenetConverter + Controller. Ready!")
 
     ############################################ CALLBACKS ############################################
-    def save_start_traj_cb(self, msg):
-        if self.controller is not None:
-            self.controller.boost_mode = True
-            self.controller.cur_state_speed = self.controller.start_speed
-
     def scan_cb(self, data: LaserScan):
         self.scan = data
 
@@ -316,7 +285,7 @@ class ControllerManager(Node):
                 return SetParametersResult(successful=False, reason='Lateral/MPC parameters require node restart')
         for param in params:
             name = param.name
-            if name in L1_PARAMS:
+            if name in CONTROL_PARAMS:
                 setattr(self, name, param.value)
                 if self.controller is not None:
                     setattr(self.controller, name, param.value)
@@ -362,7 +331,7 @@ class ControllerManager(Node):
             if os.path.exists(self.save_yaml_path):
                 with open(self.save_yaml_path, "r") as f:
                     data = yaml.safe_load(f) or {}
-            params = {p: float(getattr(self, p)) for p in L1_PARAMS}
+            params = {p: float(getattr(self, p)) for p in CONTROL_PARAMS}
             for p in FTG_PARAMS:                      # keep FTG tuning + current values
                 if self.has_parameter(p):
                     params[p] = self.get_parameter(p).value

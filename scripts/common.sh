@@ -16,12 +16,15 @@ source_ros() {
   fi
   local ros_setup="/opt/ros/$distro/setup.bash"
   [[ -f "$ros_setup" ]] || { echo "Missing $ros_setup" >&2; return 1; }
+  # ROS and colcon setup hooks read optional, unset environment variables.
+  set +u
   # shellcheck disable=SC1090
   source "$ros_setup"
   if [[ -f "$WORKSPACE_ROOT/install/setup.bash" ]]; then
     # shellcheck disable=SC1091
     source "$WORKSPACE_ROOT/install/setup.bash"
   fi
+  set -u
 }
 
 require_map() {
@@ -44,5 +47,9 @@ run_stack() {
   echo "$pid" > "$RUN_DIR/$name.pid"
   echo "$name started (PID $pid). Press Ctrl-C to stop it safely."
   trap 'kill -INT -- -$pid 2>/dev/null || true; wait "$pid" 2>/dev/null || true; rm -f "$RUN_DIR/$name.pid"' INT TERM EXIT
-  wait "$pid"
+  local status=0
+  wait "$pid" || status=$?
+  trap - INT TERM EXIT
+  rm -f "$RUN_DIR/$name.pid"
+  return "$status"
 }

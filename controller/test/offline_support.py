@@ -63,7 +63,7 @@ def install_marker_shims():
 def load_controller(path=None):
     install_marker_shims()
     if path is None:
-        path = ROOT / 'controller/controller/combined/src/Controller.py'
+        path = ROOT / 'controller/controller/mpc/controller.py'
     spec = importlib.util.spec_from_file_location('offline_controller', path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)

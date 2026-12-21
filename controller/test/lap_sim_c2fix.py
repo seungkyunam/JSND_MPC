@@ -72,44 +72,39 @@ def make_converter():
 
 def build(ctrl, profile, overrides, rate):
     from controller.mpc.controller import Controller
+    if ctrl != 'mpc':
+        raise ValueError('The regression plant supports the official MPC runtime only')
     p = params(CFG / 'controller.yaml')
     p.update(params(CFG / 'dynamic_controller.yaml'))
-    lateral_mpc = None
-    if ctrl == 'mpc':
-        from controller.mpc.config import MPC_DEFAULTS, make_config
-        from controller.mpc.optimization import IntegratedMPC
-        p.update(params(CFG / 'mpc_car.yaml'))
-        p.update(params(CFG / f'mpc_profile_{profile}.yaml'))
-        p.update(params(CFG / 'mpc_profile_obstacle_1s.yaml'))
-        p.update({'mpc_speed_source':'integrated','mpc_history_prediction':True,'mpc_heading_robust':False,'mpc_final_vehicle_config':True})
-        p.update({'mpc_deadline_s': .02, 'mpc_solver_time_limit_s': .02})  # final race.launch
-        p.update(overrides)
-        vals = {k: p.get(k, v) for k, v in MPC_DEFAULTS.items()}
-        # offline: do not let Jetson-independent wall-clock jitter decide the result
-        # (REAL_DEADLINES=True keeps race.launch's 0.8/0.4 x period budgets)
-        if not REAL_DEADLINES:
-            vals['mpc_deadline_s'] = 1.0 / rate
-            vals['mpc_solver_time_limit_s'] = 1.0 / rate
-        lateral_mpc = IntegratedMPC(make_config(vals, p['wheelbase'], True, rate))
-        p['_mpc_vals'] = vals
-    else:
-        p.update(overrides)
+    from controller.mpc.config import MPC_DEFAULTS, make_config
+    from controller.mpc.optimization import IntegratedMPC
+    p.update(params(CFG / 'mpc_car.yaml'))
+    p.update(params(CFG / f'mpc_profile_{profile}.yaml'))
+    p.update(params(CFG / 'mpc_profile_obstacle_1s.yaml'))
+    p.update({'mpc_history_prediction': True, 'mpc_heading_robust': False,
+              'mpc_final_vehicle_config': True})
+    p.update({'mpc_deadline_s': .02, 'mpc_solver_time_limit_s': .02})
+    p.update(overrides)
+    vals = {k: p.get(k, v) for k, v in MPC_DEFAULTS.items()}
+    if not REAL_DEADLINES:
+        vals['mpc_deadline_s'] = 1.0 / rate
+        vals['mpc_solver_time_limit_s'] = 1.0 / rate
+    lateral_mpc = IntegratedMPC(make_config(vals, p['wheelbase'], True, rate))
+    p['_mpc_vals'] = vals
     sig = inspect.signature(Controller.__init__)
     kw = {}
     for name, prm in sig.parameters.items():
         if name == 'self' or prm.default is not inspect.Parameter.empty:
             continue
         kw[name] = p.get(name, 0.0)
-    kw.update(loop_rate=rate, wheelbase=p.get('wheelbase', 0.324), converter=make_converter())
-    extra = dict(lateral_controller='MPC' if ctrl == 'mpc' else 'PP', lateral_mpc=lateral_mpc)
-    if ctrl == 'mpc':
-        v_ = p['_mpc_vals']
-        extra.update(pose_to_rear_axle_m=p['mpc_pose_to_rear_axle_m'],
-                     mpc_cmd_max_lead_mps=p.get('mpc_cmd_max_lead_mps', .5),
-                     mpc_speed_source=v_['mpc_speed_source'],
-                     mpc_plan_lateral_accel_limit=v_['mpc_plan_lateral_accel_limit_mps2'],
-                     mpc_fallback_max_ticks=max(1, round(v_['mpc_fallback_max_s'] * rate)),
-                     mpc_latency_comp_s=v_['mpc_latency_comp_s'])
+    kw.update(loop_rate=rate)
+    v_ = p['_mpc_vals']
+    extra = dict(lateral_mpc=lateral_mpc,
+                 pose_to_rear_axle_m=p['mpc_pose_to_rear_axle_m'],
+                 mpc_cmd_max_lead_mps=p.get('mpc_cmd_max_lead_mps', .5),
+                 mpc_plan_lateral_accel_limit=v_['mpc_plan_lateral_accel_limit_mps2'],
+                 mpc_fallback_max_ticks=max(1, round(v_['mpc_fallback_max_s'] * rate)),
+                 mpc_latency_comp_s=v_['mpc_latency_comp_s'])
     c = Controller(**kw, **extra, logger_info=lambda *a, **k: None, logger_warn=lambda *a, **k: None)
     return c, p
 
@@ -144,7 +139,7 @@ def simulate(ctrl='pp', profile='5p0', overrides=None, rate=50, laps=2, t_max=60
              servo_delay_ticks=1, noise_pos=0.0, noise_v=0.0, offset_d=0.0, offset_yaw=0.0, seed=0):
     rng = np.random.default_rng(seed)
     c, p = build(ctrl, profile, overrides or {}, rate)
-    conv = c.converter
+    conv = make_converter()
     dt = 1.0 / rate
     L = p.get('wheelbase', 0.324)
     x, y, yaw = FULL[0, 0], FULL[0, 1], FULL[0, 6]
@@ -188,22 +183,14 @@ def simulate(ctrl='pp', profile='5p0', overrides=None, rate=50, laps=2, t_max=60
                 c.reset_mpc_speed_command()       # controller_manager.mpc_output_guard
             c.record_applied_steering(steer)
             is_stop = not r.success
-            if c.mpc_speed_source == 'jsnd':
-                rec['pp_steer'].append(c.mpc_pp_steering)
-                rec['lat_cap'].append(c.mpc_lat_cap_active)
-                binding['lat_cap' if c.mpc_lat_cap_active else 'jsnd_plan'] += 1
-            else:
-                lay = mpc_layers(c.lateral_mpc.config, np.array([x, y, yaw, v]), wp)
-            if c.mpc_speed_source == 'jsnd':
-                pass
-            elif r.success:
+            lay = mpc_layers(c.lateral_mpc.config, np.array([x, y, yaw, v]), wp)
+            if r.success:
                 names = ['plan', 'max_speed', 'lat_accel', 'lat_soft', 'brake_preview']
                 vals = [lay[n] for n in names]
                 m = min(vals)
                 binding[names[int(np.argmin(vals))] if m < lay['plan'] - 1e-3 else 'plan'] += 1
-            if c.mpc_speed_source != 'jsnd':
-                for k_, v_ in lay.items():
-                    rec['L_' + k_].append(v_)
+            for k_, v_ in lay.items():
+                rec['L_' + k_].append(v_)
         else:
             is_stop = spd <= 0.0
         if is_stop and not stop_prev:
@@ -243,7 +230,7 @@ def simulate(ctrl='pp', profile='5p0', overrides=None, rate=50, laps=2, t_max=60
         res['flying_lap_lat_err_max'] = round(float(abs(R['d'][m]).max()), 3)
     if ctrl == 'mpc':
         res['status'] = dict(statuses.most_common())
-        res['speed_source'] = c.mpc_speed_source
+        res['speed_source'] = 'integrated'
         el = R['elapsed_ms']
         res['mpc_ms_mean_p99_max'] = [round(float(el.mean()), 2), round(float(np.percentile(el, 99)), 2), round(float(el.max()), 2)]
         tot = sum(binding.values()) or 1

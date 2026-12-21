@@ -35,7 +35,6 @@ MPC_DEFAULTS = {
     'mpc_max_iter': 1000,
     'mpc_max_tracking_error_m': 1.0,
     'mpc_max_heading_error_rad': 0.7,
-    'mpc_speed_source': 'integrated',
     # physical lateral-acceleration limit checked against the PLAN (planner kappa x commanded
     # speed). = ggv ay_max the raceline was optimised with, so it binds only if a plan is
     # physically infeasible (never on the iqp raceline x sector scaling <= 1).
