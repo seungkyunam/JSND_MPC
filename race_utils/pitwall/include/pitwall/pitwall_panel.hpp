@@ -11,6 +11,7 @@
 class QPushButton;
 class QLabel;
 class QPlainTextEdit;
+class QTimer;
 
 namespace pitwall
 {
@@ -34,10 +35,13 @@ Q_SIGNALS:
   // marshals it onto the Qt GUI thread — touching widgets off-thread is unsafe.
   void stateReceived(const QString & state);
   void telemetryReceived(const QString & line);
+  void mpcMonitorReceived(const QString & text);
 
 private Q_SLOTS:
   void onStateUpdate(const QString & state);
   void onTelemetry(const QString & line);
+  void onMpcMonitor(const QString & text);
+  void onMpcMonitorStale();
   void onRemoveOpponent();
   void onClearObstacles();
   void onSpeedUp();
@@ -72,6 +76,8 @@ private:
   rclcpp::Subscription<std_msgs::msg::String>::SharedPtr state_sub_;
   // pitwall important-events feed -> telemetry box
   rclcpp::Subscription<std_msgs::msg::String>::SharedPtr events_sub_;
+  // MPC performance summary (/pitwall/mpc_monitor, ~2 Hz, from mpc_monitor_node on the car)
+  rclcpp::Subscription<std_msgs::msg::String>::SharedPtr mpc_monitor_sub_;
   QPushButton * ego_lidar_btn_ {nullptr};
   QPushButton * opp_lidar_btn_ {nullptr};
   QPushButton * scan_overlay_btn_ {nullptr};
@@ -81,6 +87,8 @@ private:
 
   QLabel * state_banner_ {nullptr};          // top: current state, coloured per state
   QPlainTextEdit * telemetry_log_ {nullptr}; // terminal-like live telemetry feed
+  QLabel * mpc_monitor_label_ {nullptr};     // MPC monitor text (N/A until data arrives)
+  QTimer * mpc_monitor_stale_timer_ {nullptr};
   QString last_state_;
   QLabel * status_label_ {nullptr};
   double speed_step_ {0.5};

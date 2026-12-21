@@ -241,6 +241,10 @@ class StateMachine(Node):
         self.lateral_width_gb_m = self.params.lateral_width_gb_m
         self.gb_horizon_m = self.params.gb_horizon_m
         self.interest_horizon_m = self.params.interest_horizon_m
+        self.obstacle_stale_timeout_s = self.params.obstacle_stale_timeout_s
+        self.obstacle_rear_exclusion_m = self.params.obstacle_rear_exclusion_m
+        self._obstacles_rx_sec = None
+        self._obstacles_stale_warned = False
         self.overtake_min_closing_mps = self.params.overtake_min_closing_mps
 
         self.last_recovery_update_time = None
@@ -826,11 +830,13 @@ class StateMachine(Node):
             self.obstacles_perception = data.obstacles[:]
             self.obstacles = data.obstacles
             obstacles_in_interest = []
+            horizon = self._forward_horizon(self.interest_horizon_m)
             for obs in data.obstacles:
                 gap = (obs.s_start - self.cur_s) % self.track_length
-                if gap < self.interest_horizon_m:
+                if gap < horizon:
                     obstacles_in_interest.append(obs)
             self.obstacles_in_interest = obstacles_in_interest
+            self._obstacles_rx_sec = self.now_sec()
 
     def ego_prediction_cb(self, data):
         self.ego_prediction = data.predictions if len(data.predictions) != 0 else []
@@ -1033,8 +1039,25 @@ class StateMachine(Node):
         }
         return bool(relative_speed_ok)
 
+    def _forward_horizon(self, horizon_m):
+        """Forward search horizon that cannot wrap round to the car's own tail.
+
+        Gaps are (obs_s - ego_s) mod track_length, so on a lap shorter than the horizon
+        (11_18_6: 13.9 m vs interest 20 m / gb 15 m) an object 1.4 m BEHIND the car is
+        read as 12.5 m AHEAD -> TRAILING (observed 2026-11-23, blocked_obs_id=25
+        gap=12.5m) and OVERTAKE never sees the 'no enemy in front' exit. Same idea as
+        the 0.5*track_length windows used for the dynamic-opponent checks below."""
+        if self.track_length and self.track_length > 0.0:
+            # Step 51: L-rear_exclusion only rejects the last two metres behind
+            # ego. A passed obstacle 3--4 m behind on the 13.9 m lap still looked
+            # 10--11 m ahead. Use the unambiguous forward half-lap, as the dynamic
+            # opponent checks do, while retaining a larger configured exclusion.
+            return min(float(horizon_m), 0.5 * self.track_length,
+                       max(0.0, self.track_length - self.obstacle_rear_exclusion_m))
+        return float(horizon_m)
+
     def _check_enemy_in_front(self) -> bool:
-        horizon = self.gb_horizon_m
+        horizon = self._forward_horizon(self.gb_horizon_m)
         for obs in self.obstacles:
             gap = (obs.s_start - self.cur_s) % self.track_length
             if gap < horizon:
@@ -1308,7 +1331,7 @@ class StateMachine(Node):
         # The planner-output cache a given local_wpnts_src slices from (None if the
         # source is not backed by an OT/recovery cache, e.g. GB_TRACK).
         if src == StateType.OVERTAKE:
-            # 초기 코드 : self.cur_S_wpnts
+            # 초기 코드 : self.cur_S_wpnts 
             return self.cur_static_avoidance_wpnts if self.static_overtaking_mode else self.cur_avoidance_wpnts
         if src == StateType.RECOVERY:
             return self.cur_recovery_wpnts
@@ -2275,8 +2298,26 @@ class StateMachine(Node):
             self.cur_gb_wpnts.initialize_traj(self.gb_wpnts)
         else:
             self.cur_gb_wpnts.list = self.gb_wpnts.wpnts
-        self.cur_obstacles_in_interest = self.obstacles_in_interest
+        self.cur_obstacles_in_interest = self._fresh_obstacles_in_interest()
         return
+
+    def _fresh_obstacles_in_interest(self):
+        """Obstacles of interest, or [] when /tracking/obstacles stopped arriving: a dead
+        tracker must not pin the car in TRAILING on its last list forever. A live tracker
+        (it publishes every cycle, also when empty) is used unchanged."""
+        timeout = self.obstacle_stale_timeout_s
+        if timeout <= 0 or self._obstacles_rx_sec is None:
+            return self.obstacles_in_interest
+        age = self.now_sec() - self._obstacles_rx_sec
+        if age > timeout:
+            if self.obstacles_in_interest and not self._obstacles_stale_warned:
+                self.get_logger().warn(
+                    f"[State Machine] /tracking/obstacles stale ({age:.2f} s > {timeout} s): "
+                    f"dropping {len(self.obstacles_in_interest)} obstacle(s)")
+                self._obstacles_stale_warned = True
+            return []
+        self._obstacles_stale_warned = False
+        return self.obstacles_in_interest
 
     def get_overtaking_target(self):
         if self.cur_gb_wpnts.closest_target is not None:

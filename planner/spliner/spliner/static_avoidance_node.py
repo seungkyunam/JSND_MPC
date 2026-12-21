@@ -137,6 +137,11 @@ class StaticObstacleSpliner(Node):
         # --- planner memory ---
         self.last_side: Optional[str] = None
         self.last_side_obs_id: Optional[int] = None
+        # Step 55: s-bucket of the first blocker the last path was built for. The
+        # side commit below is keyed on it, not on the whole group key, because
+        # group membership churns (a member appears/leaves) while the car is
+        # already moving over for the same first obstacle.
+        self.last_side_first_bucket: Optional[int] = None
         # Absolute s at which the lateral transition for `latched_group` was first
         # decided to begin. Latched for the same reason `last_side` is: the shape
         # of the manoeuvre has to stop being re-decided every frame.
@@ -197,7 +202,7 @@ class StaticObstacleSpliner(Node):
             "raceline_clearance_m": 0.35,
             "max_group_obstacles": 3,
             # --- path shape ---
-            "evasion_distance": 0.35,
+            "evasion_distance": 0.30,
             "spline_resolution": 0.10,
             "pre_dist_gain": 1.6,
             "pre_dist_min": 2.0,
@@ -220,12 +225,8 @@ class StaticObstacleSpliner(Node):
             "max_speed_mps": 2.0,
             # --- stability ---
             "path_hold_s": 0.25,
-            # Minimum geometry lifetime for a valid, rechecked path. The planner
-            # may publish it with a fresh stamp, but never without revalidating it
-            # against the current obstacle measurements. This prevents 10-20 Hz
-            # ego-anchored splines from moving under the controller every frame.
-            "path_refresh_s": 0.5,
             "side_hysteresis_m": 0.10,
+            "side_commit_min_speed_mps": 0.3,
         }
         for key, value in defaults.items():
             self.declare_parameter(key, value)
@@ -260,8 +261,8 @@ class StaticObstacleSpliner(Node):
         "kernel_size": "kernel_size",
         "max_speed_mps": "max_speed_mps",
         "path_hold_s": "path_hold_s",
-        "path_refresh_s": "path_refresh_s",
         "side_hysteresis_m": "side_hysteresis_m",
+        "side_commit_min_speed_mps": "side_commit_min_speed_mps",
     }
 
     def _load_parameters(self):
@@ -391,18 +392,17 @@ class StaticObstacleSpliner(Node):
     def loop(self):
         started = time.perf_counter()
         dbg = {}
-        path = self._select_stable_path(self._plan(dbg), dbg)
+        path = self._plan(dbg)
 
         cache_used = False
         if path.wpnts:
-            # New valid path (or freshly revalidated stable geometry): it becomes
-            # the held message, so the state machine sees a current stamp.
+            # New valid path: it becomes the held path. Its stamp is now, so the
+            # state machine sees it as fresh.
             self.last_good_path = path
             self.last_good_obs_id = dbg.get("obs_id")
-            if not dbg.get("stable_reuse", False):
-                self.last_good_generated = int(dbg.get("generated_count", len(path.wpnts)))
-                self.last_good_origin_s = self.cur_s
-                self.last_good_reach = float(dbg.get("reach", 0.0))
+            self.last_good_generated = int(dbg.get("generated_count", len(path.wpnts)))
+            self.last_good_origin_s = self.cur_s
+            self.last_good_reach = float(dbg.get("reach", 0.0))
             dbg["path_age"] = 0.0
         else:
             held, reason = self._usable_cache(dbg)
@@ -431,34 +431,6 @@ class StaticObstacleSpliner(Node):
         if self.measure:
             self.latency_pub.publish(Float32(data=float(time.perf_counter() - started)))
 
-    def _select_stable_path(self, candidate: OTWpntArray, dbg) -> OTWpntArray:
-        """Hold revalidated geometry briefly instead of moving it every planner tick.
-
-        A newly generated spline is still required on the first sighting and after
-        the refresh interval. During the interval the old geometry is reused only
-        if `_usable_cache` proves it still covers the car and clears every current
-        obstacle. Its message stamp is refreshed because this is a current safety
-        decision, not the dropped-frame hold handled by `loop`.
-        """
-        refresh = float(getattr(self, "path_refresh_s", 0.0))
-        now = self.get_clock().now().nanoseconds*1e-9
-        built = getattr(self, "last_good_geometry_time", -np.inf)
-        if candidate.wpnts and refresh > 0.0:
-            held, reason = self._usable_cache(dbg, max_age=np.inf)
-            timed_hold = now-built < refresh
-            if held is not None and timed_hold:
-                # The cached message is owned by this node and is safe to refresh
-                # in place after `_usable_cache` has rechecked its geometry.
-                held.header.stamp = self.get_clock().now().to_msg()
-                dbg["stable_reuse"] = True
-                dbg["candidate_replaced"] = True
-                return held
-            dbg["stable_reuse_reason"] = reason
-        if candidate.wpnts:
-            self.last_good_geometry_time = now
-        dbg["stable_reuse"] = False
-        return candidate
-
     ###############
     # PATH CACHE  #
     ###############
@@ -466,7 +438,7 @@ class StaticObstacleSpliner(Node):
         stamp = msg.header.stamp
         return self.get_clock().now().nanoseconds * 1e-9 - (stamp.sec + stamp.nanosec * 1e-9)
 
-    def _usable_cache(self, dbg, max_age=None) -> Tuple[Optional[OTWpntArray], str]:
+    def _usable_cache(self, dbg) -> Tuple[Optional[OTWpntArray], str]:
         """The held path, or None plus the reason it was discarded.
 
         A held path is never kept indefinitely. It is dropped as soon as any of
@@ -482,7 +454,7 @@ class StaticObstacleSpliner(Node):
                 and self.last_good_obs_id != dbg["obs_id"]:
             return None, "different_obstacle"
         age = self._age(path)
-        if age > (self.path_hold_s if max_age is None else max_age):
+        if age > self.path_hold_s:
             return None, "cache_expired"
         # How much of the held path is still ahead. Measured from how far the car has
         # travelled SINCE the path was built, not as (path_end_s - cur_s) % max_s:
@@ -523,6 +495,7 @@ class StaticObstacleSpliner(Node):
             # judged on its own geometry.
             self.last_side = None
             self.last_side_obs_id = None
+            self.last_side_first_bucket = None
             self.latched_group = None
             self.latched_move_start = None
             dbg["obs_present"] = False
@@ -585,7 +558,20 @@ class StaticObstacleSpliner(Node):
 
         preferred = self._preferred_group_side(group_key, left_room, right_room)
         wider = "left" if left_room >= right_room else "right"
-        sides = {"preferred": preferred, "opposite": _opposite(preferred), "wider": wider}
+        first_bucket = int(round(first.s_center / self._GROUP_KEY_BUCKET_M))
+        committed = self._side_committed(first_bucket, first_u, pre_dist)
+        if committed:
+            # Step 55: already moving over for this obstacle -- never re-plan to
+            # the other side. 19:55 run: RIGHT->LEFT flips 0.9 m before the
+            # obstacle (group key changed, so hysteresis did not apply) gave the
+            # MPC a path the car could not reach -> heading envelope STOP. If the
+            # committed side no longer fits, publish nothing (state machine
+            # TRAILING); the commit releases below side_commit_min_speed_mps.
+            preferred = wider = self.last_side
+            sides = {"preferred": preferred, "opposite": preferred, "wider": preferred}
+        else:
+            sides = {"preferred": preferred, "opposite": _opposite(preferred), "wider": wider}
+        dbg["side_committed"] = committed
 
         tried = set()
         last_reason = "no_valid_candidate"
@@ -616,6 +602,7 @@ class StaticObstacleSpliner(Node):
                 )
             self.last_side = side
             self.last_side_obs_id = group_key
+            self.last_side_first_bucket = first_bucket
             dbg.update({"side": side.upper(), "candidate_valid": True,
                         "apex_d": apex_d, "rung": rung})
             self._fill_msg(out, sample_s, sample_d, xy, psi, kappa, side)
@@ -807,6 +794,20 @@ class StaticObstacleSpliner(Node):
         right_apex = min(o.d_right for o in group) - evasion
         return (float(np.min(self.gb_d_left[idx])) - left_apex,
                 float(np.min(self.gb_d_right[idx])) + right_apex)
+
+    def _side_committed(self, first_bucket: int, first_u: float, pre_dist: float) -> bool:
+        """True once the car is inside the lateral transition for the same first
+        blocker it last planned around, at speed. A side change from there needs a
+        lateral jump the car cannot follow."""
+        if self.last_side is None or self.last_side_first_bucket is None:
+            return False
+        if self.side_commit_min_speed_mps <= 0.0:
+            return False    # disabled
+        if abs(self.cur_vs) < self.side_commit_min_speed_mps:
+            return False    # (near) standstill: free to re-decide
+        if abs(first_bucket - self.last_side_first_bucket) > 1:
+            return False
+        return (first_u - self.cur_s) <= pre_dist
 
     def _preferred_group_side(self, group_key, left_room, right_room) -> str:
         """Sticky same-side choice for a complete obstacle group."""
@@ -1162,7 +1163,7 @@ class StaticObstacleSpliner(Node):
                  f"obs_s={fmt('obs_s')} ego_s={fmt('ego_s')} side={fmt('side')}"]
         lines.append(f"  left_clearance={fmt('left_clearance')} right_clearance={fmt('right_clearance')} "
                      f"candidate_valid={str(dbg.get('candidate_valid', False)).lower()} "
-                     f"rung={fmt('rung')} pre_dist={fmt('pre_dist')}m")
+                     f"rung={fmt('rung')} pre_dist={fmt('pre_dist')}m commit={int(bool(dbg.get('side_committed')))}")
         lines.append(f"  cache_used={str(dbg.get('cache_used', False)).lower()} "
                      f"path_age={fmt('path_age', '.3f')} path_points={dbg.get('path_points', 0)} "
                      f"planning_time_ms={fmt('planning_time_ms', '.1f')}")

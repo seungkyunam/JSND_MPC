@@ -20,7 +20,7 @@ import numpy as np
 
 
 REPO = Path(__file__).resolve().parents[2]
-STACK = REPO / "jsnd_int/racing_stack"
+STACK = REPO
 CAP_MPS = 23250.0 / 4614.0
 
 
@@ -36,8 +36,6 @@ def _temporary_stack(directory):
     for source in (STACK / "stack_master/config").glob("*"):
         if source.is_file():
             _link(source, config / source.name)
-    _link(REPO / "stack_master/config/controller.yaml", config / "controller.yaml")
-    _link(REPO / "stack_master/config/dynamic_controller.yaml", config / "dynamic_controller.yaml")
     _link(REPO / "stack_master/maps/test0", maps / "test0")
     return directory
 
@@ -52,7 +50,7 @@ def run():
         os.environ["HOME"] = str(home)
         os.environ["SIM_MAP"] = "test0"
         sys.path[:0] = [
-            str(REPO / "jsnd_int/racing_stack/controller"),
+            str(REPO / "controller"),
             str(REPO / "race_utils/f110_utils/libs/frenet_conversion"),
             str(REPO / "controller/test"),
             str(REPO / "jsnd_int/run/step57"),

@@ -18,65 +18,67 @@
   },
   "results": {
     "compute_ms": {
-      "max": 26.203602999885334,
-      "mean": 1.8871450047245633,
-      "p95": 3.247851250023359,
-      "p99": 11.967926749889557
+      "max": 22.789457000044422,
+      "mean": 1.838465183736144,
+      "p95": 3.129440599877853,
+      "p99": 11.581667760101478
     },
     "lap_best_s": 11.84,
-    "lap_mean_s": 11.852,
-    "lap_std_s": 0.009797958971132503,
+    "lap_mean_s": 11.854000000000001,
+    "lap_std_s": 0.02009975124224199,
     "lap_times_s": [
-      11.84,
-      11.86,
-      11.86,
-      11.86,
-      11.84,
       11.86,
       11.84,
       11.84,
+      11.88,
+      11.84,
+      11.9,
+      11.84,
+      11.84,
       11.86,
-      11.86
+      11.84
     ],
-    "lateral_abs_max_m": 0.11229716882042663,
-    "lateral_abs_mean_m": 0.04908630441105165,
-    "lateral_rmse_m": 0.05594788355762065,
+    "lateral_abs_max_m": 0.1154052426677396,
+    "lateral_abs_mean_m": 0.049179137838412844,
+    "lateral_rmse_m": 0.05606942216818235,
     "plant_acceleration_mps2": {
-      "max": 2.694505244099754,
+      "max": 2.5423863714913564,
       "min": -2.2321428571428603,
-      "p05": -2.012158211530257,
+      "p05": -2.001894367078767,
       "p95": 1.7857142857142794
     },
     "solver_status": {
-      "braking_recovery": 921,
-      "deadline_exceeded": 2,
-      "nonlinear_braking_envelope_violation": 2,
-      "osqp": 3,
-      "plan_continuation:deadline_exceeded": 3,
-      "plan_continuation:osqp:solved inaccurate": 2,
-      "solved": 5607,
-      "solved_inexact_verified": 6
+      "braking_recovery": 971,
+      "deadline_exceeded": 1,
+      "first_speed_bound_infeasible": 1,
+      "nonlinear_braking_envelope_violation": 1,
+      "osqp": 6,
+      "plan_continuation:deadline_exceeded": 6,
+      "plan_continuation:osqp:maximum iterations reached": 2,
+      "plan_continuation:osqp:solved inaccurate": 1,
+      "solved": 5555,
+      "solved_inexact_verified": 3
     },
-    "speed_max_mps": 5.03856534009382,
-    "speed_mean_mps": 3.483991343782558,
+    "speed_max_mps": 5.038566856068762,
+    "speed_mean_mps": 3.483501543707597,
     "steering_actual_rad": {
-      "abs_max": 0.3305643361383232,
-      "abs_p95": 0.23266824943017306,
-      "rms": 0.11217418617839588
+      "abs_max": 0.33271941964966373,
+      "abs_p95": 0.23374038420715018,
+      "rms": 0.11220738921939812
     },
     "steering_command_rad": {
-      "abs_max": 0.3305643361383232,
-      "abs_p95": 0.23266824943017306,
-      "rms": 0.1121570890296873
+      "abs_max": 0.33271941964966373,
+      "abs_p95": 0.23412103285906025,
+      "rms": 0.11221566550008452
     },
-    "stop_events": 7,
-    "stop_ticks": 7
+    "stop_events": 9,
+    "stop_ticks": 9
   },
   "source_sha256": {
-    "jsnd_int/racing_stack/controller/controller/combined/src/Controller.py": "620181e84526eed5e02e6333c6ff4f1e7b0be0a6316d0e28c033a16c9c3b2002",
-    "jsnd_int/racing_stack/controller/controller/controller_manager.py": "a15c99a866e2920ded428f81369ab64c05cd84f6f04d2a50654daba541d95895",
-    "jsnd_int/racing_stack/controller/controller/mpc/integrated_mpc.py": "336c60ccbc54aabc60dc0a512e7c6c383dd574994b57a39d2cc7ffe7d3d5f665",
-    "jsnd_int/racing_stack/stack_master/config/mpc_profile_obstacle_1s.yaml": "d8a469295a89c9d5c7e89186ebe1e78a877a1eed8b364a94d7860a21adf37a2e",
-    "jsnd_int/racing_stack/stack_master/launch/race.launch.xml": "6a3528fb4929b2f47644fc1adff7788d42d88a957e39d6ce028a78156ae084b1"
+    "controller/controller/combined/src/Controller.py": "620181e84526eed5e02e6333c6ff4f1e7b0be0a6316d0e28c033a16c9c3b2002",
+    "controller/controller/controller_manager.py": "a15c99a866e2920ded428f81369ab64c05cd84f6f04d2a50654daba541d95895",
+    "controller/controller/mpc/integrated_mpc.py": "336c60ccbc54aabc60dc0a512e7c6c383dd574994b57a39d2cc7ffe7d3d5f665",
+    "stack_master/config/mpc_profile_obstacle_1s.yaml": "d8a469295a89c9d5c7e89186ebe1e78a877a1eed8b364a94d7860a21adf37a2e",
+    "stack_master/launch/race.launch.xml": "6a3528fb4929b2f47644fc1adff7788d42d88a957e39d6ce028a78156ae084b1"
   }
 }

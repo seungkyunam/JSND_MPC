@@ -16,7 +16,7 @@ from controller.combined.src.Controller import Controller
 
 
 REPO = Path(__file__).resolve().parents[2]
-STACK = REPO / "jsnd_int/racing_stack"
+STACK = REPO
 ARCHIVE = REPO / "jsnd_int/run/c2fix_20261203/files"
 
 

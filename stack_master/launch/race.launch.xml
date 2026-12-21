@@ -21,7 +21,28 @@
 <launch>
   <arg name="map"        description="Map name (folder in stack_master/maps/)"/>
   <arg name="sim"        default="false" description="Use simulator (true) or real hardware (false)"/>
-  <arg name="controller" default="pp" description="Lateral controller: pp (legacy) or mpc (integrated; sim:=true)"/>
+  <arg name="controller" default="pp"
+       description="pp: legacy Pure-Pursuit + speed control (default). mpc: integrated speed+steering MPC (config/mpc_car.yaml). Any other value starts no controller."/>
+  <arg name="mpc_profile" default="lowspeed"
+       description="controller:=mpc only: operator speed ceiling. Final vehicle release accepts lowspeed, 1p5, 2p25, 3p0, 4p0, 5p0, 6p0, 7p0, 8p0, 9p0 or 10p0; all other MPC parameters are fixed by mpc_profile_obstacle_1s.yaml and the VESC driver limit is unchanged."/>
+  <arg name="mpc_speed_source" default="integrated" description="Final vehicle release requires integrated; retained as an argument only so invalid legacy commands fail with an explicit validation error."/>
+  <arg name="mpc_rate_hz" default="50"
+       description="Final vehicle release requires 50 Hz. Other values are rejected before nodes start."/>
+  <arg name="mpc_heading_robust" default="false" description="Integrated MPC only: EKF yaw-rate-assisted heading innovation limiter."/>
+  <arg name="mpc_history_prediction" default="true" description="Final vehicle release requires true: command-history prediction preserves the existing latency compensation."/>
+  <arg name="mpc_monitor" default="false"
+       description="controller:=mpc only: start mpc_monitor_node (2 Hz summary on /pitwall/mpc_monitor for the pitwall panel). Off by default: the rclpy node costs ~27 % of a core on the car."/>
+  <!-- simple_mux options, forwarded through base_system/localization/low_level -->
+  <arg name="safety_mode" default="$(eval &quot;'$(var controller)' == 'mpc'&quot;)"
+       description="simple_mux latched E-stop: A = stop latch, LB hold = manual drive, RB hold-to-run, restart via /simple_mux/reset_estop. Default on for controller:=mpc, off for pp."/>
+  <arg name="safety_engage_hold" default="false"
+       description="simple_mux safety_mode: false = RB press once engages autodrive (stays until A latch / LB / joy loss), true = RB hold-to-run."/>
+  <arg name="joy_max_speed" default="$(eval &quot;'1.0' if '$(var controller)' == 'mpc' else '4.0'&quot;)"
+       description="simple_mux manual (LB) speed at full stick [m/s]. controller:=mpc: 1.0 (= MPC lowspeed). Otherwise legacy 4.0 (low_level default)."/>
+  <arg name="mux_rate_hz" default="$(eval &quot;'100' if '$(var controller)' == 'mpc' else '50'&quot;)"
+       description="simple_mux output rate. Default 100 Hz for controller:=mpc, legacy 50 Hz otherwise."/>
+  <arg name="mpc_pydeps" default="$(env HOME)/JSND_INT/pydeps"
+       description="Directory holding only the osqp package; prepended to PYTHONPATH of controller_manager in mpc mode only."/>
   <arg name="localization" default="pf" description="Real-car localization backend: cartographer | pf | kiss (ignored when sim:=true)"/>
   <arg name="virtual"    default="$(var sim)" description="Inject a virtual opponent + static obstacles (on by default in sim, off on the real car; e.g. virtual:=true to overlay a virtual opponent onto the real LiDAR)"/>
   <arg name="ot_planner" default="lane_change"
@@ -38,13 +59,17 @@
        description="Forwarded to base_system: run lap_analyser's relocalizer node (pf only), which re-seeds the particle filter at the nearest global-waypoint pose every relocalize_every_n_laps completed laps. No-op under cartographer/kiss/sim. Pass auto_relocalize:=false to disable it entirely (e.g. while diagnosing a bad pose jump after a fast corner)."/>
   <arg name="relocalize_every_n_laps" default="3"
        description="Forwarded to base_system: completed laps between automatic pf re-seeds. Ignored when auto_relocalize:=false."/>
-  <include file="$(find-pkg-share stack_master)/launch/validate_controller.launch.py">
+  <arg name="launch_joy" default="true"
+       description="Start joy_node (/joy) on the real car (never in sim). Pass launch_joy:=false if it already runs elsewhere."/>
+  <arg name="joy_device_id" default="0" description="joy_node device_id (/dev/input/jsN)"/>
+  <include file="$(find-pkg-share stack_master)/launch/validate_final_vehicle.launch.py">
     <arg name="controller" value="$(var controller)"/>
-    <arg name="sim" value="$(var sim)"/>
+    <arg name="mpc_profile" value="$(var mpc_profile)"/>
+    <arg name="mpc_rate_hz" value="$(var mpc_rate_hz)"/>
+    <arg name="mpc_speed_source" value="$(var mpc_speed_source)"/>
+    <arg name="mpc_heading_robust" value="$(var mpc_heading_robust)"/>
+    <arg name="mpc_history_prediction" value="$(var mpc_history_prediction)"/>
   </include>
-  <let name="selected_controller" value="$(eval &quot;'MPC' if '$(var controller)' == 'mpc' else 'PP'&quot;)"/>
-  <let name="selected_controller_config" value="$(find-pkg-share stack_master)/config/controller.yaml" if="$(eval &quot;'$(var controller)' == 'pp'&quot;)"/>
-  <let name="selected_controller_config" value="$(find-pkg-share stack_master)/config/mpc_sim.yaml" if="$(eval &quot;'$(var controller)' == 'mpc'&quot;)"/>
   <!-- sim -> SIM config (racecar_f110.ini + veh_dyn_info); real hardware -> CAR. Folder name == racecar_version. -->
   <let name="racecar_version" value="SIM" if="$(var sim)"/>
   <let name="racecar_version" value="CAR" unless="$(var sim)"/>
@@ -66,6 +91,13 @@
     <arg name="auto_relocalize"         value="$(var auto_relocalize)"/>
     <arg name="relocalize_every_n_laps" value="$(var relocalize_every_n_laps)"/>
   </include>
+
+  <!-- ===== Joystick driver -> /joy (real car only; simple_mux reads it for human drive / autodrive arming) ===== -->
+  <group unless="$(var sim)">
+    <node pkg="joy" exec="joy_node" name="joy_node" output="screen" if="$(var launch_joy)">
+      <param name="device_id" value="$(var joy_device_id)" type="int"/>
+    </node>
+  </group>
 
   <!-- ===== Perception: LiDAR obstacle detection (C++) + tracking (Python) =====
        detect publishes /detect/raw_obstacles (Frenet filled at the source);
@@ -153,9 +185,10 @@
        Subscribes /behavior_strategy + car state, publishes high_level/ackermann_cmd
        (-> simple_mux -> vehicle). Common controller.yaml; save_params writes back
        to the same file. -->
-  <node pkg="controller" exec="controller_manager" name="controller_manager" output="screen">
+  <!-- controller:=pp (unchanged legacy node) -->
+  <node pkg="controller" exec="controller_manager" name="controller_manager" output="screen"
+        if="$(eval &quot;'$(var controller)' == 'pp'&quot;)">
     <param from="$(find-pkg-share stack_master)/config/controller.yaml"/>
-    <param from="$(var selected_controller_config)"/>
     <!-- HEAD-TO-HEAD OVERLAY, and it must stay AFTER controller.yaml: the later
          param block wins for the keys it names. It carries only the trailing
          gains, which controller.yaml tunes for a static box and which are stiff
@@ -169,6 +202,46 @@
          trailing gains into controller.yaml. Leave save_params false in a race. -->
     <param name="save_yaml_path" value="$(find-pkg-share stack_master)/config/controller.yaml"/>
     <param name="sim" value="$(var sim)"/>
-    <param name="lateral_controller" value="$(var selected_controller)" type="str"/>
+  </node>
+  <!-- controller:=mpc -->
+  <node pkg="controller" exec="controller_manager" name="controller_manager" output="screen"
+        if="$(eval &quot;'$(var controller)' == 'mpc'&quot;)">
+    <param from="$(find-pkg-share stack_master)/config/controller.yaml"/>
+    <!-- HEAD-TO-HEAD OVERLAY, and it must stay AFTER controller.yaml: the later
+         param block wins for the keys it names. It carries only the trailing
+         gains, which controller.yaml tunes for a static box and which are stiff
+         enough behind a MOVING opponent to floor the speed command at zero two
+         metres back (see that file's header for the arithmetic). quali.launch.xml
+         deliberately does not load it, because quali has static obstacles only,
+         where the base gains are the right ones. -->
+    <param from="$(find-pkg-share stack_master)/config/dynamic_controller.yaml"/>
+    <!-- Points at the BASE file, as upstream does. Note save_params writes the
+         whole L1 set, so saving while the overlay is loaded copies the H2H
+         trailing gains into controller.yaml. Leave save_params false in a race. -->
+    <param name="save_yaml_path" value="$(find-pkg-share stack_master)/config/controller.yaml"/>
+    <param name="sim" value="$(var sim)"/>
+    <!-- Integrated MPC: replaces PP steering AND legacy speed control. FTGONLY still runs FTG;
+         behavior_strategy, simple_mux, estop and VESC paths are unchanged. -->
+    <param from="$(find-pkg-share stack_master)/config/mpc_car.yaml"/>
+    <!-- Existing staged files contribute only the operator-approved speed ceiling. -->
+    <param from="$(find-pkg-share stack_master)/config/mpc_profile_$(var mpc_profile).yaml"/>
+    <!-- Final c16bced controller settings load last, so speed profiles cannot alter N,
+         horizon, weights, VESC response compensation or physical limits. -->
+    <param from="$(find-pkg-share stack_master)/config/mpc_profile_obstacle_1s.yaml"/>
+    <param name="mpc_speed_source" value="$(var mpc_speed_source)" type="str"/>
+    <param name="mpc_heading_robust" value="$(var mpc_heading_robust)" type="bool"/>
+    <param name="mpc_history_prediction" value="$(var mpc_history_prediction)" type="bool"/>
+    <param name="control_loop_rate_hz" value="$(var mpc_rate_hz)" type="int"/>
+    <param name="mpc_deadline_s" value="0.020" type="float"/>
+    <param name="mpc_solver_time_limit_s" value="0.015" type="float"/>
+    <param name="mpc_final_vehicle_config" value="true" type="bool"/>
+    <param name="lateral_controller" value="MPC" type="str"/>
+    <env name="PYTHONPATH" value="$(var mpc_pydeps):$(env PYTHONPATH '')"/>
+  </node>
+  <!-- controller:=mpc: low-rate (2 Hz) performance summary for the pitwall panel, separate process,
+       subscribe-only on the controller's existing timing/status topics -> /pitwall/mpc_monitor -->
+  <node pkg="stack_master" exec="mpc_monitor_node.py" name="mpc_monitor" output="log"
+        if="$(eval &quot;'$(var controller)' == 'mpc' and '$(var mpc_monitor)'.lower() == 'true'&quot;)">
+    <param name="target_hz" value="$(var mpc_rate_hz)" type="float"/>
   </node>
 </launch>
