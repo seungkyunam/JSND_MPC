@@ -61,11 +61,10 @@ def run():
             str(REPO / "controller"),
             str(REPO / "race_utils/f110_utils/libs/frenet_conversion"),
             str(REPO / "controller/test"),
-            str(REPO / "jsnd_int/run/step57"),
         ]
         from offline_support import install_marker_shims
         install_marker_shims()
-        lap = importlib.import_module("lap_sim_final")
+        lap = importlib.import_module("lap_sim_c2fix")
         lap.REAL_DEADLINES = True
         lap.VESC_TAU = 0.28
         lap.VESC_ACC = 4.0
@@ -104,9 +103,9 @@ def run():
     acceleration = acceleration[active]
 
     sources = [
-        STACK / "controller/controller/combined/src/Controller.py",
+        STACK / "controller/controller/mpc/controller.py",
         STACK / "controller/controller/controller_manager.py",
-        STACK / "controller/controller/mpc/integrated_mpc.py",
+        STACK / "controller/controller/mpc/optimization.py",
         STACK / "stack_master/config/mpc.yaml",
         STACK / "stack_master/launch/race.launch.xml",
     ]

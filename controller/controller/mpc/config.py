@@ -2,8 +2,7 @@
 
 import numpy as np
 
-from .integrated_mpc import IntegratedConfig
-from .steering_mpc import SteeringConfig
+from .optimization import IntegratedConfig
 
 
 MPC_DEFAULTS = {
@@ -36,14 +35,7 @@ MPC_DEFAULTS = {
     'mpc_max_iter': 1000,
     'mpc_max_tracking_error_m': 1.0,
     'mpc_max_heading_error_rad': 0.7,
-    # ---- step 23: speed source. 'jsnd' (default) = legacy JSND/PP speed pipeline decides
-    # the speed, SteeringMPC decides only the steering. 'integrated' = previous joint
-    # speed+steering IntegratedMPC (kept selectable for comparison). ----
-    'mpc_speed_source': 'jsnd',
-    'mpc_steer_horizon': 15,
-    'mpc_steer_preview_dt': .05,
-    'mpc_forecast_accel_mps2': 5.0,      # ggv ax_max (CAR/veh_dyn_info/ggv.csv), forecast only
-    'mpc_forecast_decel_mps2': 5.0,
+    'mpc_speed_source': 'integrated',
     # physical lateral-acceleration limit checked against the PLAN (planner kappa x commanded
     # speed). = ggv ay_max the raceline was optimised with, so it binds only if a plan is
     # physically infeasible (never on the iqp raceline x sector scaling <= 1).
@@ -75,23 +67,6 @@ def _check(values, wheelbase_explicit):
                          'confirm pose reference, steering units/sign and measured limits first')
     if not np.isfinite(values['mpc_pose_to_rear_axle_m']):
         raise ValueError('mpc_pose_to_rear_axle_m must be finite')
-
-
-def make_steering_config(values, wheelbase, wheelbase_explicit, loop_rate):
-    _check(values, wheelbase_explicit)
-    return SteeringConfig(
-        wheelbase=wheelbase, dt=1.0 / loop_rate,
-        max_steer=values['mpc_max_steer_rad'], max_steer_rate=values['mpc_max_steer_rate_radps'],
-        horizon=int(values['mpc_steer_horizon']), preview_dt=values['mpc_steer_preview_dt'],
-        forecast_accel=values['mpc_forecast_accel_mps2'], forecast_decel=values['mpc_forecast_decel_mps2'],
-        max_speed=values['mpc_max_speed_mps'],
-        q_position=values['mpc_q_position'], q_heading=values['mpc_q_heading'],
-        r_steer=values['mpc_r_steer'], r_rate=values['mpc_r_rate'],
-        terminal_scale=values['mpc_terminal_scale'],
-        solver_time_limit=values['mpc_solver_time_limit_s'], deadline=values['mpc_deadline_s'],
-        max_iter=int(values['mpc_max_iter']), max_tracking_error=values['mpc_max_tracking_error_m'],
-        max_heading_error=values['mpc_max_heading_error_rad'],
-    )
 
 
 def make_config(values, wheelbase, wheelbase_explicit, loop_rate):

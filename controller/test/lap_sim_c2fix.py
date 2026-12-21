@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+"""Frozen deterministic plant used only for the c2fix regression baseline."""
 """Offline closed-loop lap simulation on 11_18_6: legacy PP vs integrated MPC with the SAME
 speed plan (/global_waypoints iqp raceline x speed_scaling.yaml sectors -> GlobalTracking
 local window, exactly as state_machine builds /local_waypoints in GB_TRACK).
@@ -70,14 +71,13 @@ def make_converter():
 
 
 def build(ctrl, profile, overrides, rate):
-    from controller.combined.src.Controller import Controller
+    from controller.mpc.controller import Controller
     p = params(CFG / 'controller.yaml')
     p.update(params(CFG / 'dynamic_controller.yaml'))
     lateral_mpc = None
     if ctrl == 'mpc':
-        from controller.mpc.configuration import MPC_DEFAULTS, make_config, make_steering_config
-        from controller.mpc.integrated_mpc import IntegratedMPC
-        from controller.mpc.steering_mpc import SteeringMPC
+        from controller.mpc.config import MPC_DEFAULTS, make_config
+        from controller.mpc.optimization import IntegratedMPC
         p.update(params(CFG / 'mpc_car.yaml'))
         p.update(params(CFG / f'mpc_profile_{profile}.yaml'))
         p.update(params(CFG / 'mpc_profile_obstacle_1s.yaml'))
@@ -90,10 +90,7 @@ def build(ctrl, profile, overrides, rate):
         if not REAL_DEADLINES:
             vals['mpc_deadline_s'] = 1.0 / rate
             vals['mpc_solver_time_limit_s'] = 1.0 / rate
-        if vals['mpc_speed_source'] == 'jsnd':
-            lateral_mpc = SteeringMPC(make_steering_config(vals, p['wheelbase'], True, rate))
-        else:
-            lateral_mpc = IntegratedMPC(make_config(vals, p['wheelbase'], True, rate))
+        lateral_mpc = IntegratedMPC(make_config(vals, p['wheelbase'], True, rate))
         p['_mpc_vals'] = vals
     else:
         p.update(overrides)
@@ -128,10 +125,10 @@ def mpc_layers(cfg, state, path):
     proj = xy[:-1] + frac[:, None] * seg
     idx = np.argmin(np.sum(proj ** 2, axis=1))
     start = arc[idx] + frac[idx] * ds[idx]
-    from controller.mpc.integrated_mpc import _gradient
-    tan = _gradient(xy, arc)
+    from controller.mpc.reference import gradient
+    tan = gradient(xy, arc)
     yaw = np.unwrap(np.arctan2(tan[:, 1], tan[:, 0]))
-    kap = _gradient(yaw, arc)
+    kap = gradient(yaw, arc)
     plan = path[:, 2]
     lat = np.sqrt(cfg.max_lateral_accel / np.maximum(abs(kap), 1e-6))
     hard = np.minimum(np.minimum(plan, cfg.max_speed), lat)

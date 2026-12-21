@@ -9,7 +9,8 @@ The first stage is the control period; later stages use the preview period.
 from dataclasses import dataclass
 from time import perf_counter
 import numpy as np
-from .lateral_mpc import MPCConfig, SafetyRequest
+from .reference import gradient
+from .safety import MPCConfig, SafetyRequest
 
 
 @dataclass(frozen=True)
@@ -109,23 +110,6 @@ class IntegratedResult:
     @property
     def success(self):
         return self.safety_request == SafetyRequest.NONE
-
-
-def _gradient(f, x):
-    """np.gradient(f, x, axis=0) for 1-D increasing x (2nd-order interior, 1st-order
-    edges), without numpy's generic-argument overhead. Same formula as numpy."""
-    out = np.empty_like(f)
-    dx = np.diff(x)
-    dx1, dx2 = dx[:-1], dx[1:]
-    a = -dx2/(dx1*(dx1+dx2))
-    b = (dx2-dx1)/(dx1*dx2)
-    c = dx1/(dx2*(dx1+dx2))
-    if f.ndim == 2:
-        a, b, c = a[:, None], b[:, None], c[:, None]
-    out[1:-1] = a*f[:-2] + b*f[1:-1] + c*f[2:]
-    out[0] = (f[1]-f[0])/dx[0]
-    out[-1] = (f[-1]-f[-2])/dx[-1]
-    return out
 
 
 class IntegratedMPC:
@@ -402,9 +386,9 @@ class IntegratedMPC:
         """
         if (path.shape[1] >= 7 and np.isfinite(path[:, 5:7]).all()):
             return np.unwrap(path[:, 6]), np.asarray(path[:, 5], float)
-        tangent = _gradient(path[:, :2], arc)
+        tangent = gradient(path[:, :2], arc)
         yaw = np.unwrap(np.arctan2(tangent[:, 1], tangent[:, 0]))
-        return yaw, _gradient(yaw, arc)
+        return yaw, gradient(yaw, arc)
 
     def _reference(self, state, path, periods, safety_speed_cap=np.inf):
         c = self.config

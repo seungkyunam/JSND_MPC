@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 import yaml
 
-from controller.combined.src.Controller import Controller
+from controller.mpc.controller import Controller
 
 
 REPO = Path(__file__).resolve().parents[2]

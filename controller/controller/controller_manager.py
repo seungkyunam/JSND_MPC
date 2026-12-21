@@ -21,9 +21,9 @@ from std_msgs.msg import Float32, Bool, String
 from tf_transformations import euler_from_quaternion, quaternion_from_euler
 from visualization_msgs.msg import Marker, MarkerArray
 
-from controller.combined.src.Controller import Controller
+from controller.mpc.controller import Controller
 from controller.ftg.ftg import FTG
-from controller.mpc.configuration import MPC_DEFAULTS, make_config
+from controller.mpc.config import MPC_DEFAULTS, make_config
 
 
 # tunable L1 params (ROS1 controller.cfg / dyn_controller). All consumed by the
@@ -120,7 +120,7 @@ class ControllerManager(Node):
         history = mpc_values['mpc_history_prediction']
         if heading and not history:
             raise ValueError('heading conditioning requires command-history prediction')
-        from controller.mpc.integrated_mpc import IntegratedMPC  # imports OSQP
+        from controller.mpc.optimization import IntegratedMPC  # imports OSQP
         config = make_config(mpc_values, self.wheelbase, wheelbase_explicit, self.loop_rate)
         self.lateral_mpc = IntegratedMPC(config)
         expected = {
