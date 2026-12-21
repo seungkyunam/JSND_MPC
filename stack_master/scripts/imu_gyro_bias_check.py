@@ -4,7 +4,7 @@
 Place the car STILL. The node averages angular_velocity over `duration` seconds
 and reports the bias per axis, plus the heading error that bias alone would
 accumulate over example mapping run lengths. Prints a paste-ready YAML block for
-stack_master/config/CAR/vehicle_config.yaml — does not write any file.
+stack_master/config/vehicle.yaml — does not write any file.
 
 It also reports the VARIANCE, which is what the EKFs need. vesc_driver publishes
 no covariance at all, and robot_localization turns a zero variance into 1e-9
@@ -89,7 +89,7 @@ class ImuGyroBiasCheck(Node):
             f'gyro variance: [{var[0]:.3e} {var[1]:.3e} {var[2]:.3e}] (rad/s)^2 '
             f'— z sigma {std[2]:.5f} rad/s ({math.degrees(std[2]):.3f} deg/s)')
 
-        print('\n# paste into stack_master/config/CAR/vehicle_config.yaml'
+        print('\n# paste into stack_master/config/vehicle.yaml'
               + ('' if ok else '   # WARNING: see log above, result may be unreliable'))
         print('imu_bias_corrector:')
         print('  ros__parameters:')

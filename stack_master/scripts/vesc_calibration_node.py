@@ -100,7 +100,7 @@ class VescCalibrationNode(Node):
         # to ESTIMATE odometry. apply/save push to both so they stay consistent.
         gp('sync_nodes', ['/vesc/ackermann_to_vesc_node', '/vesc/vesc_to_odom_node'])
         # yaml written by ~/save (or the save_config toggle). Empty -> resolve to
-        # the installed stack_master config/CAR/vehicle_config.yaml.
+        # the installed stack_master config/vehicle.yaml.
         gp('vehicle_config_path', '')
 
         # --- path viz: expected (vesc odom) vs estimated (localization) --------
@@ -111,7 +111,7 @@ class VescCalibrationNode(Node):
         gp('path_frame', 'odom')     # frame_id stamped on both published paths
         gp('path_max_len', 3000)     # cap poses per path (drop oldest beyond this)
 
-        # current vesc gains — defaults mirror config/CAR/vehicle_config.yaml;
+        # current vesc gains — defaults mirror config/vehicle.yaml;
         # overridden live from source_node at startup when reachable.
         gp('cur_speed_to_erpm_gain', 3117.0)
         gp('cur_speed_to_erpm_offset', 0.0)
@@ -639,7 +639,7 @@ class VescCalibrationNode(Node):
             return p
         from ament_index_python.packages import get_package_share_directory
         return os.path.join(get_package_share_directory('stack_master'),
-                            'config', 'CAR', 'vehicle_config.yaml')
+                            'config', 'vehicle.yaml')
 
     def _save_config(self):
         """Read the CURRENT live gains from source_node, write them into

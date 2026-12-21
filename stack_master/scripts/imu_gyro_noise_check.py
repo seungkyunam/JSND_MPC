@@ -278,7 +278,7 @@ class ImuGyroNoiseCheck(Node):
                 'it is why a stationary measurement cannot size the gate.')
 
         print('\n# measured WHILE DRIVING — paste into '
-              'stack_master/config/CAR/vehicle_config.yaml')
+              'stack_master/config/vehicle.yaml')
         print('imu_bias_corrector:')
         print('  ros__parameters:')
         print(f'    gyro_variance: [{var:.3e}, {var:.3e}, {var:.3e}]  '

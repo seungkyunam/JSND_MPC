@@ -46,7 +46,7 @@
   <arg name="map"            default=""     description="Map name (required unless use_localization:=false)"/>
   <arg name="localization"  default="cartographer" description="Localizer for odom: cartographer | pf | kiss"/>
   <arg name="use_localization" default="true" description="Bring up the localization stack here (false = already running)"/>
-  <arg name="vehicle_config" default="$(find-pkg-share stack_master)/config/CAR/vehicle_config.yaml"/>
+  <arg name="vehicle_config" default="$(find-pkg-share stack_master)/config/vehicle.yaml"/>
   <arg name="rqt"            default="false" description="Open rqt_reconfigure locally instead (default off; SSH-friendly)"/>
   <arg name="online"         default="true"  description="Online PASSIVE tuner (odom_calib): live gain estimates to pitwall while a human drives"/>
   <arg name="autodrive"      default="false" description="Also run the ACTIVE point calibrator (stack_master vesc_calibration_node); off by default"/>

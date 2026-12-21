@@ -2,7 +2,7 @@
 #
 # This is the only runtime source for MPC model, objective, constraint, solver,
 # command-conversion and recovery parameters.  Hardware calibration remains in
-# config/CAR/vehicle_config.yaml (renamed to vehicle.yaml in a later cleanup).
+# config/vehicle.yaml.
 controller_manager:
   ros__parameters:
     # Runtime and confirmed vehicle geometry

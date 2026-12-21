@@ -18,7 +18,7 @@
 -->
 <launch>
   <arg name="map"                            description="Map name (folder created under stack_master/maps/)"/>
-  <arg name="vehicle_config" default="$(find-pkg-share stack_master)/config/CAR/vehicle_config.yaml"/>
+  <arg name="vehicle_config" default="$(find-pkg-share stack_master)/config/vehicle.yaml"/>
   <arg name="use_estop"     default="false"  description="Use emergency stop (true) or not (false)"/>
   <!-- Constant-speed mapping teleop. mapping_joy_node wraps the raw pad into
        /joy_mapping (LT = drive forward, right stick = steer, nothing else), and
@@ -38,7 +38,7 @@
   <let name="mux_joy_speed" value="4.0"             unless="$(var mapping_teleop)"/>
 
   <let name="cartographer_config_dir" value="$(find-pkg-share stack_master)/config"/>
-  <let name="maps_save_dir" value="$(find-pkg-prefix stack_master)/../../src/racing_stack/stack_master/maps/$(var map)"/>
+  <let name="maps_save_dir" value="$(find-pkg-share stack_master)/maps/$(var map)"/>
 
   <!-- ===== Sensors + mux (real hardware; no virtual injection while mapping) ===== -->
   <include file="$(find-pkg-share stack_master)/launch/low_level.launch.xml">
