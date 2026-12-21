@@ -354,6 +354,25 @@ class Controller:
         return (not status.startswith(self.HARD_STOP_PREFIXES) and self.mpc_stop_ticks <= self.mpc_fallback_max_ticks and self.mpc_speed_cmd is not None
                 and self.mpc_speed_cmd > 0.0 and measured > self.STANDSTILL_NOISE_MPS)
 
+    def _mpc_stop_steering(self, result, measured, rear, waypoints):
+        """Steering while the MPC requests STOP (speed still ramps down unchanged).
+        12-03 (bag 145528): holding and then recentering to 0 while still rolling at
+        1-2.5 m/s in corner 2 (needed L*kappa -0.2..-0.3) drove the car 0.2-0.3 m further
+        out every time. While moving on a valid pose, follow the local path with the
+        rate-limited pure pursuit used by envelope recovery; at standstill or on a hard
+        stop (input/behaviour failure) keep the previous hold/recenter behaviour."""
+        status = str(getattr(result, 'status', ''))
+        if measured > self.STANDSTILL_NOISE_MPS and not status.startswith(self.HARD_STOP_PREFIXES):
+            try:
+                steering = self._envelope_recovery_steering(rear, waypoints)
+                if np.isfinite(steering):
+                    return steering
+            except (ValueError, IndexError, TypeError):
+                pass
+        if self._mpc_soft_stop(measured):
+            return float(self.curr_steering_angle)  # hold during the soft-stop ramp (no corner jolt)
+        return self._mpc_recenter_steering()
+
     def _mpc_recenter_steering(self):
         """Steering while the MPC requests STOP: move the last applied steering toward 0
         at the configured rate limit. Holding it forever (previous behaviour) kept the
@@ -451,7 +470,10 @@ class Controller:
         # force 0 downstream; TRAILING and all other STOP reasons are unchanged.
         recovery = (not result.success and self.mpc_envelope_recovery_speed_mps > 0.0
                     and self.mpc_trailing_cap is None
-                    and str(result.status).endswith(':outside_heading_envelope')
+                    and (str(result.status).endswith(':outside_heading_envelope')
+                         # 12-03 (bag 145528, corner 2): the MEASURED pose is inside the
+                         # envelope, only the return plan's prediction is not -> same creep.
+                         or str(result.status).startswith('nonlinear_prediction_outside_envelope'))
                     and measured <= self.mpc_envelope_recovery_speed_mps + 0.1)
         if recovery:
             result = dataclasses.replace(result, status='envelope_recovery:' + str(result.status))
@@ -466,10 +488,8 @@ class Controller:
                     rear.reshape(1, 3))
         if result.success:
             steering = result.steering
-        elif self._mpc_soft_stop(measured):
-            steering = float(self.curr_steering_angle)  # hold during the soft-stop ramp (no corner jolt)
         else:
-            steering = self._mpc_recenter_steering()
+            steering = self._mpc_stop_steering(result, measured, rear, waypoints)
         self.record_applied_steering(steering, published=False)
         speed_cmd = self._mpc_speed_command(result, measured)
         if self.mpc_trailing_cap is not None:

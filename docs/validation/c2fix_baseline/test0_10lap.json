@@ -1,0 +1,82 @@
+{
+  "baseline": "c2fix-test0-10lap-v1",
+  "conditions": {
+    "control_hz": 50,
+    "map": "test0",
+    "measured_laps": 10,
+    "mpc_deadline_ms": 20,
+    "osqp_limit_ms": 15,
+    "plant_accel_mps2": 4.0,
+    "plant_decel_mps2": 2.8,
+    "plant_speed_cap_mps": 5.039011703511053,
+    "position_noise_sigma_m": 0.03,
+    "profile": "7p0",
+    "seed": 0,
+    "steering_delay_ms": 100,
+    "vesc_tau_s": 0.28,
+    "warmup_laps": 1
+  },
+  "results": {
+    "compute_ms": {
+      "max": 26.203602999885334,
+      "mean": 1.8871450047245633,
+      "p95": 3.247851250023359,
+      "p99": 11.967926749889557
+    },
+    "lap_best_s": 11.84,
+    "lap_mean_s": 11.852,
+    "lap_std_s": 0.009797958971132503,
+    "lap_times_s": [
+      11.84,
+      11.86,
+      11.86,
+      11.86,
+      11.84,
+      11.86,
+      11.84,
+      11.84,
+      11.86,
+      11.86
+    ],
+    "lateral_abs_max_m": 0.11229716882042663,
+    "lateral_abs_mean_m": 0.04908630441105165,
+    "lateral_rmse_m": 0.05594788355762065,
+    "plant_acceleration_mps2": {
+      "max": 2.694505244099754,
+      "min": -2.2321428571428603,
+      "p05": -2.012158211530257,
+      "p95": 1.7857142857142794
+    },
+    "solver_status": {
+      "braking_recovery": 921,
+      "deadline_exceeded": 2,
+      "nonlinear_braking_envelope_violation": 2,
+      "osqp": 3,
+      "plan_continuation:deadline_exceeded": 3,
+      "plan_continuation:osqp:solved inaccurate": 2,
+      "solved": 5607,
+      "solved_inexact_verified": 6
+    },
+    "speed_max_mps": 5.03856534009382,
+    "speed_mean_mps": 3.483991343782558,
+    "steering_actual_rad": {
+      "abs_max": 0.3305643361383232,
+      "abs_p95": 0.23266824943017306,
+      "rms": 0.11217418617839588
+    },
+    "steering_command_rad": {
+      "abs_max": 0.3305643361383232,
+      "abs_p95": 0.23266824943017306,
+      "rms": 0.1121570890296873
+    },
+    "stop_events": 7,
+    "stop_ticks": 7
+  },
+  "source_sha256": {
+    "jsnd_int/racing_stack/controller/controller/combined/src/Controller.py": "620181e84526eed5e02e6333c6ff4f1e7b0be0a6316d0e28c033a16c9c3b2002",
+    "jsnd_int/racing_stack/controller/controller/controller_manager.py": "a15c99a866e2920ded428f81369ab64c05cd84f6f04d2a50654daba541d95895",
+    "jsnd_int/racing_stack/controller/controller/mpc/integrated_mpc.py": "336c60ccbc54aabc60dc0a512e7c6c383dd574994b57a39d2cc7ffe7d3d5f665",
+    "jsnd_int/racing_stack/stack_master/config/mpc_profile_obstacle_1s.yaml": "d8a469295a89c9d5c7e89186ebe1e78a877a1eed8b364a94d7860a21adf37a2e",
+    "jsnd_int/racing_stack/stack_master/launch/race.launch.xml": "6a3528fb4929b2f47644fc1adff7788d42d88a957e39d6ce028a78156ae084b1"
+  }
+}

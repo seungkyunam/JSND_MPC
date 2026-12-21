@@ -20,14 +20,17 @@ controller_manager:
     # kinematic steer L*kappa=0.35 of 0.4 rad -> slip + steering saturation -> wide corner.
     # 0.78 -> plan ay 3.5. Sim (11_30_1, tau.28/dec2.8): lap +0.10 s, max |d| 0.124->0.074 m.
     # Previous: 0.85. VESC/steer/estop limits unchanged.
-    mpc_lateral_plan_fraction: 0.78
+    # 2026-12-03 corner2 fix (bag 145528): entry v@s7.2 2.4-3.1 with d +0.3 -> stop 5/7.
+    # Plan ay 0.78->0.72 (3.5->3.24 m/s^2) and decel 3.0->2.5 (VESC measured p50 2.0/p90 2.5)
+    # so braking starts earlier and the corner-2 apex cap is reachable. Tightening only.
+    mpc_lateral_plan_fraction: 0.72
     # Step 57 (11_30_1 7p0 logs 14:27/14:37): VESC current braking (brake_current_max 10 A,
     # unchanged) measured 2.0 m/s^2 p50 / 2.5-2.9 p90 and tau~0.25-0.3 s, but the plan
     # assumed 5 m/s^2 and tau 0.12 -> corner-2 entry overspeed -> braking/tracking envelope
     # STOP chain -> stop in the corner (laps 9.4/16.5 s). Previous: decel 5.0 (mpc_car.yaml),
     # tau 0.12 (mpc_car.yaml), brake_lead 0.08, tau also shifted the curvature caps.
     mpc_brake_lead_s: 0.10
-    mpc_max_decel_mps2: 3.0
+    mpc_max_decel_mps2: 2.5
     mpc_speed_response_tau_s: 0.25
     mpc_cap_lead_uses_tau: false
     mpc_steer_preview_s: 0.03

@@ -146,7 +146,7 @@ class ControllerManager(Node):
                     'speed_response_tau_s': .25, 'q_position': 20.,
                     'q_heading': 16., 'q_speed': 20., 'r_steer': .2,
                     'r_rate': 3., 'r_accel': .05, 'deadline': .02,
-                    'solver_time_limit': .02,
+                    'solver_time_limit': .015,  # 12-03: 5 ms left for the nonlinear checks inside dt
                 }
                 wrong = [f'{name}={getattr(config, name)!r}' for name, value in expected.items()
                          if not np.isclose(getattr(config, name), value, rtol=0., atol=1e-9)]

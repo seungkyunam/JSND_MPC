@@ -233,7 +233,7 @@
     <param name="mpc_history_prediction" value="$(var mpc_history_prediction)" type="bool"/>
     <param name="control_loop_rate_hz" value="$(var mpc_rate_hz)" type="int"/>
     <param name="mpc_deadline_s" value="0.020" type="float"/>
-    <param name="mpc_solver_time_limit_s" value="0.020" type="float"/>
+    <param name="mpc_solver_time_limit_s" value="0.015" type="float"/>
     <param name="mpc_final_vehicle_config" value="true" type="bool"/>
     <param name="lateral_controller" value="MPC" type="str"/>
     <env name="PYTHONPATH" value="$(var mpc_pydeps):$(env PYTHONPATH '')"/>
