@@ -1,24 +1,6 @@
 controller_manager:
   ros__parameters:
-    # Startup-only selector. PP retains its original speed and steering behavior.
-    lateral_controller: PP
-    # MPC is intentionally unarmed: confirm physical parameters before enabling.
-    # Also supply an explicit `wheelbase` override; no implicit vehicle default.
-    mpc_geometry_confirmed: false
-    mpc_pose_to_rear_axle_m: 0.0 # signed body-x offset; zero ONLY if pose is rear axle
-    mpc_max_steer_rad: 0.0      # REQUIRED: verified road-wheel angle limit
-    mpc_max_steer_rate_radps: 0.0 # REQUIRED: verified actuator rate limit
-    mpc_horizon: 25
-    mpc_q_position: 12.0
-    mpc_q_heading: 4.0
-    mpc_r_steer: 0.2
-    mpc_r_rate: 1.0
-    mpc_terminal_scale: 3.0
-    mpc_solver_time_limit_s: 0.008
-    mpc_deadline_s: 0.015
-    mpc_max_iter: 400
-    mpc_max_tracking_error_m: 1.0 # tuning envelope, NOT obstacle clearance
-    mpc_max_heading_error_rad: 0.7
+    # LTV-MPC model, objective, limits and recovery values live only in mpc.yaml.
     t_clip_min: 1.2 #0.7->1.0->1.2->1.4
     t_clip_max: 8.0 #8.0
     m_l1: 0.67 #0.47 -> 0.67 -> 0.8

@@ -23,7 +23,7 @@ from visualization_msgs.msg import Marker, MarkerArray
 
 from controller.combined.src.Controller import Controller
 from controller.ftg.ftg import FTG
-from controller.mpc.configuration import MPC_DEFAULTS, make_config, make_steering_config
+from controller.mpc.configuration import MPC_DEFAULTS, make_config
 
 
 # tunable L1 params (ROS1 controller.cfg / dyn_controller). All consumed by the
@@ -51,8 +51,7 @@ FTG_PARAMS = [
 
 
 class ControllerManager(Node):
-    """ROS2 port of the ROS1 unicorn controller_manager (Pure-Pursuit only; the
-    MAP / steering-lookup branch was intentionally removed).
+    """ROS adapter for the integrated speed-and-steering LTV-MPC.
 
     Subscribes /behavior_strategy, /car_state/odom, /imu/data,
     /car_state/odom_frenet, /scan, /vesc/odom, /save_start_traj.
@@ -100,10 +99,6 @@ class ControllerManager(Node):
         self.use_sim = self._get_param('sim', False)
         wheelbase_explicit = self.has_parameter('wheelbase')
         self.wheelbase = self._get_param('wheelbase', 0.321)
-        # Startup-only selector: PP (legacy, default) or MPC (integrated speed+steering).
-        self.lateral_controller = self._get_param('lateral_controller', 'PP')
-        if self.lateral_controller not in ('PP', 'MPC'):
-            raise ValueError('lateral_controller must be PP or MPC (startup parameter)')
         mpc_values = {name: self._get_param(name, value) for name, value in MPC_DEFAULTS.items()}
         self.mpc_values = mpc_values  # also read later in global_wpnts_cb (Controller construction)
         self.pose_to_rear_axle_m = mpc_values['mpc_pose_to_rear_axle_m']
@@ -118,43 +113,30 @@ class ControllerManager(Node):
         self.mux_host = None
         self.mux_host_time = None
         self.mpc_mux_host_timeout_s = float(self._get_param('mpc_mux_host_timeout_s', 0.25))
-        self.lateral_mpc = None
         self.mpc_speed_source = str(mpc_values['mpc_speed_source'])
-        if self.mpc_speed_source not in ('jsnd', 'integrated'):
-            raise ValueError('mpc_speed_source must be jsnd or integrated')
-        if self.lateral_controller == 'MPC':
-            heading = mpc_values['mpc_heading_robust']
-            history = mpc_values['mpc_history_prediction']
-            if heading and not history:
-                raise ValueError('Step 45 heading-only variant failed validation; enable history too')
-            if (heading or history) and self.mpc_speed_source != 'integrated':
-                raise ValueError('Step 45 input improvements require mpc_speed_source=integrated')
-            self.get_logger().info(f'[Step 45] heading_robust={heading} history_prediction={history}')
-        if self.lateral_controller == 'MPC' and self.mpc_speed_source == 'jsnd':
-            # Step 23: JSND speed pipeline (unchanged) + steering-only MPC.
-            from controller.mpc.steering_mpc import SteeringMPC  # imports OSQP
-            config = make_steering_config(mpc_values, self.wheelbase, wheelbase_explicit, self.loop_rate)
-            self.lateral_mpc = SteeringMPC(config)
-            self.get_logger().info(f"[{self.name}] JSND speed + steering MPC selected: {config}")
-        elif self.lateral_controller == 'MPC':
-            from controller.mpc.integrated_mpc import IntegratedMPC  # imports OSQP
-            config = make_config(mpc_values, self.wheelbase, wheelbase_explicit, self.loop_rate)
-            self.lateral_mpc = IntegratedMPC(config)
-            if bool(self._get_param('mpc_final_vehicle_config', False)):
-                expected = {
-                    'dt': .02, 'horizon': 10, 'preview_dt': .98/9,
-                    'speed_response_tau_s': .25, 'q_position': 20.,
-                    'q_heading': 16., 'q_speed': 20., 'r_steer': .2,
-                    'r_rate': 3., 'r_accel': .05, 'deadline': .02,
-                    'solver_time_limit': .015,  # 12-03: 5 ms left for the nonlinear checks inside dt
-                }
-                wrong = [f'{name}={getattr(config, name)!r}' for name, value in expected.items()
-                         if not np.isclose(getattr(config, name), value, rtol=0., atol=1e-9)]
-                if not np.isclose(np.sum(self.lateral_mpc.periods), 1., rtol=0., atol=1e-9):
-                    wrong.append(f'prediction_s={np.sum(self.lateral_mpc.periods)!r}')
-                if wrong:
-                    raise ValueError('final MPC vehicle runtime invariant failed: ' + ', '.join(wrong))
-            self.get_logger().info(f"[{self.name}] Integrated MPC selected: {config}")
+        if self.mpc_speed_source != 'integrated':
+            raise ValueError('steering-only/JSND speed mode was removed; mpc_speed_source must be integrated')
+        heading = mpc_values['mpc_heading_robust']
+        history = mpc_values['mpc_history_prediction']
+        if heading and not history:
+            raise ValueError('heading conditioning requires command-history prediction')
+        from controller.mpc.integrated_mpc import IntegratedMPC  # imports OSQP
+        config = make_config(mpc_values, self.wheelbase, wheelbase_explicit, self.loop_rate)
+        self.lateral_mpc = IntegratedMPC(config)
+        expected = {
+            'dt': .02, 'horizon': 10, 'preview_dt': .98/9,
+            'speed_response_tau_s': .25, 'q_position': 20.,
+            'q_heading': 16., 'q_speed': 20., 'r_steer': .2,
+            'r_rate': 3., 'r_accel': .05, 'deadline': .02,
+            'solver_time_limit': .015,
+        }
+        wrong = [f'{name}={getattr(config, name)!r}' for name, value in expected.items()
+                 if not np.isclose(getattr(config, name), value, rtol=0., atol=1e-9)]
+        if not np.isclose(np.sum(self.lateral_mpc.periods), 1., rtol=0., atol=1e-9):
+            wrong.append(f'prediction_s={np.sum(self.lateral_mpc.periods)!r}')
+        if wrong:
+            raise ValueError('final c2fix runtime invariant failed: ' + ', '.join(wrong))
+        self.get_logger().info(f"[{self.name}] Integrated MPC selected: {config}")
         self.measuring = self._get_param('measure', False)
         self.state_machine_rate = self._get_param('state_machine_rate', 40)
 
@@ -192,23 +174,22 @@ class ControllerManager(Node):
         self.drive_pub = self.create_publisher(AckermannDriveStamped, self.publish_topic, 10)
         if self.measuring:
             self.measure_pub = self.create_publisher(Float32, '/controller/latency', 10)
-        if self.lateral_controller == 'MPC':
-            self.create_subscription(String, self._get_param('mpc_mux_host_topic', '/simple_mux/active_host'),
-                                     self.mux_host_cb, 10)
-            self.mpc_time_pub = self.create_publisher(Float32, '/controller/mpc_elapsed_ms', 10)
-            self.mpc_status_pub = self.create_publisher(String, '/controller/mpc_status', 10)
-            self.mpc_diag_pub = self.create_publisher(String, '/controller/mpc_diagnostics', 10)
-            # Output period vs computation, reported separately: wall time between
-            # control-loop starts, and the whole loop's compute time (MPC solve
-            # alone is /controller/mpc_elapsed_ms).
-            self.mpc_period_pub = self.create_publisher(Float32, '/controller/mpc_loop_period_ms', 10)
-            self.mpc_cycle_pub = self.create_publisher(Float32, '/controller/mpc_cycle_ms', 10)
-            # Visualisation only: the XY trajectory the MPC actually predicted
-            # (result.predicted, map frame). Throttled; never feeds control.
-            self.mpc_pred_pub = self.create_publisher(Marker, '/controller/mpc_predicted_path', 1)
-            self._mpc_pred_last_ns = 0
-            self._mpc_pred_shown = False
-            self._mpc_last_loop_start = None
+        self.create_subscription(String, self._get_param('mpc_mux_host_topic', '/simple_mux/active_host'),
+                                 self.mux_host_cb, 10)
+        self.mpc_time_pub = self.create_publisher(Float32, '/controller/mpc_elapsed_ms', 10)
+        self.mpc_status_pub = self.create_publisher(String, '/controller/mpc_status', 10)
+        self.mpc_diag_pub = self.create_publisher(String, '/controller/mpc_diagnostics', 10)
+        # Output period vs computation, reported separately: wall time between
+        # control-loop starts, and the whole loop's compute time (MPC solve
+        # alone is /controller/mpc_elapsed_ms).
+        self.mpc_period_pub = self.create_publisher(Float32, '/controller/mpc_loop_period_ms', 10)
+        self.mpc_cycle_pub = self.create_publisher(Float32, '/controller/mpc_cycle_ms', 10)
+        # Visualisation only: the XY trajectory the MPC actually predicted
+        # (result.predicted, map frame). Throttled; never feeds control.
+        self.mpc_pred_pub = self.create_publisher(Marker, '/controller/mpc_predicted_path', 1)
+        self._mpc_pred_last_ns = 0
+        self._mpc_pred_shown = False
+        self._mpc_last_loop_start = None
 
         # FTG controller (params injected from /state_machine/* equivalents)
         self.ftg_controller = FTG(
@@ -294,7 +275,7 @@ class ControllerManager(Node):
             predict_pub=self.predict_pub,
             logger_info=self.get_logger().info,
             logger_warn=self.get_logger().warning,
-            lateral_controller=self.lateral_controller,
+            lateral_controller='MPC',
             lateral_mpc=self.lateral_mpc,
             pose_to_rear_axle_m=self.pose_to_rear_axle_m,
             mpc_cmd_max_lead_mps=self.mpc_cmd_max_lead_mps,
@@ -330,7 +311,7 @@ class ControllerManager(Node):
         # call set_parameters() itself -> save-back is deferred to the timer.
         # Controller selection / MPC model parameters are startup-only.
         for param in params:
-            if (param.name in ('lateral_controller', 'wheelbase', 'control_loop_rate_hz')
+            if (param.name in ('wheelbase', 'control_loop_rate_hz')
                     or param.name.startswith('mpc_')):
                 return SetParametersResult(successful=False, reason='Lateral/MPC parameters require node restart')
         for param in params:
@@ -513,11 +494,10 @@ class ControllerManager(Node):
 
         if self.measuring:
             start = time.perf_counter()
-        if self.lateral_controller == 'MPC':
-            loop_start = time.perf_counter()
-            if self._mpc_last_loop_start is not None:
-                self.mpc_period_pub.publish(Float32(data=float(1000 * (loop_start - self._mpc_last_loop_start))))
-            self._mpc_last_loop_start = loop_start
+        loop_start = time.perf_counter()
+        if self._mpc_last_loop_start is not None:
+            self.mpc_period_pub.publish(Float32(data=float(1000 * (loop_start - self._mpc_last_loop_start))))
+        self._mpc_last_loop_start = loop_start
         speed, acceleration, jerk, steering_angle = 0, 0, 0, 0
 
         # Logic to select controller
@@ -526,14 +506,12 @@ class ControllerManager(Node):
         else:
             speed, steering_angle = self.ftg_cycle()
 
-        if self.lateral_controller == 'MPC':
-            speed, acceleration = self.mpc_output_guard(speed, acceleration)
+        speed, acceleration = self.mpc_output_guard(speed, acceleration)
 
         ack_msg = self.create_ack_msg(speed, acceleration, jerk, steering_angle)
         self.drive_pub.publish(ack_msg)
-        if self.lateral_controller == 'MPC':
-            self.controller.record_applied_steering(steering_angle)
-            self.mpc_cycle_pub.publish(Float32(data=float(1000 * (time.perf_counter() - loop_start))))
+        self.controller.record_applied_steering(steering_angle)
+        self.mpc_cycle_pub.publish(Float32(data=float(1000 * (time.perf_counter() - loop_start))))
         if self.measuring:
             end = time.perf_counter()
             msg = Float32()
@@ -562,19 +540,18 @@ class ControllerManager(Node):
         if result is not None and self.state != "FTGONLY":
             self.mpc_time_pub.publish(Float32(data=float(1000 * result.elapsed_s)))
             self.mpc_status_pub.publish(String(data=str(result.status)))
-            if self.controller.mpc_speed_source == 'integrated':
-                diagnostic = dict(self.controller.mpc_speed_diagnostics)
-                diagnostic.update(stamp_ns=self.get_clock().now().nanoseconds,
-                                  state=str(self.state), guarded_speed_mps=float(speed),
-                                  vesc_speed_command_mps=float(speed),
-                                  requested_accel_mps2=float(result.acceleration),
-                                  measured_accel_mps2=float(self.acc_now[0]),
-                                  steering_rad=float(self.controller.curr_applied_steering), iterations=int(result.iterations),
-                                  solver_ms=float(result.solver_s * 1000),
-                                  status=str(result.status))
-                diagnostic = {k: (None if isinstance(v, float) and not np.isfinite(v) else v)
-                              for k, v in diagnostic.items()}
-                self.mpc_diag_pub.publish(String(data=json.dumps(diagnostic, allow_nan=False)))
+            diagnostic = dict(self.controller.mpc_speed_diagnostics)
+            diagnostic.update(stamp_ns=self.get_clock().now().nanoseconds,
+                              state=str(self.state), guarded_speed_mps=float(speed),
+                              vesc_speed_command_mps=float(speed),
+                              requested_accel_mps2=float(result.acceleration),
+                              measured_accel_mps2=float(self.acc_now[0]),
+                              steering_rad=float(self.controller.curr_applied_steering), iterations=int(result.iterations),
+                              solver_ms=float(result.solver_s * 1000),
+                              status=str(result.status))
+            diagnostic = {k: (None if isinstance(v, float) and not np.isfinite(v) else v)
+                          for k, v in diagnostic.items()}
+            self.mpc_diag_pub.publish(String(data=json.dumps(diagnostic, allow_nan=False)))
         self._publish_mpc_prediction(result)
         return speed, acceleration
 

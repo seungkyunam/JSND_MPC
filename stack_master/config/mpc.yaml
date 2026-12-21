@@ -1,0 +1,72 @@
+# Final c2fix integrated LTV-MPC configuration.
+#
+# This is the only runtime source for MPC model, objective, constraint, solver,
+# command-conversion and recovery parameters.  Hardware calibration remains in
+# config/CAR/vehicle_config.yaml (renamed to vehicle.yaml in a later cleanup).
+controller_manager:
+  ros__parameters:
+    # Runtime and confirmed vehicle geometry
+    measure: true
+    control_loop_rate_hz: 50
+    wheelbase: 0.324
+    mpc_speed_source: integrated
+    mpc_final_vehicle_config: true
+    mpc_geometry_confirmed: true
+    mpc_pose_to_rear_axle_m: 0.0
+
+    # Prediction model and latency compensation
+    mpc_horizon: 10
+    mpc_preview_dt: 0.10888888888888888
+    mpc_preview_grid_power: 1.5
+    mpc_latency_comp_s: 0.18
+    mpc_heading_robust: false
+    mpc_history_prediction: true
+    mpc_speed_response_tau_s: 0.25
+    mpc_cap_lead_uses_tau: false
+    mpc_steer_preview_s: 0.03
+
+    # Physical limits and operator ceiling
+    # The VESC driver separately caps 23250 ERPM / 4614 = 5.039 m/s.
+    mpc_max_speed_mps: 7.0
+    mpc_max_accel_mps2: 5.0
+    mpc_max_decel_mps2: 2.5
+    mpc_max_lateral_accel_mps2: 4.5
+    mpc_lateral_plan_fraction: 0.72
+    mpc_max_steer_rad: 0.4
+    mpc_max_steer_rate_radps: 3.2
+    mpc_terminal_speed_mps: 0.0
+    mpc_braking_preview_ratio: 1.0
+    mpc_braking_recovery_max_mps: 1.0
+
+    # Objective
+    mpc_q_position: 20.0
+    mpc_q_heading: 16.0
+    mpc_q_speed: 20.0
+    mpc_r_steer: 0.2
+    mpc_r_rate: 3.0
+    mpc_r_accel: 0.05
+    mpc_terminal_scale: 3.0
+    mpc_time_scaled_objective: true
+    mpc_time_weighted_accel_cost: false
+
+    # Solver and nonlinear validation
+    mpc_max_iter: 4000
+    mpc_solver_time_limit_s: 0.015
+    mpc_deadline_s: 0.020
+    mpc_max_tracking_error_m: 1.0
+    mpc_max_heading_error_rad: 0.7
+
+    # Braking, command conversion and recovery
+    mpc_brake_lead_s: 0.10
+    mpc_cmd_max_lead_mps: 0.5
+    mpc_cmd_accel_lead_mps: 1.2
+    mpc_accel_jerk_mps3: 20.0
+    mpc_fallback_max_s: 0.2
+    mpc_static_approach_decel_mps2: 1.5
+    mpc_envelope_recovery_speed_mps: 0.5
+    mpc_odom_timeout_s: 0.2
+    mpc_mux_host_timeout_s: 0.25
+
+    # Temporary compatibility values used only by the PP-based recovery seam.
+    # They are not a selectable PP controller or a steering-only MPC mode.
+    mpc_plan_lateral_accel_limit_mps2: 4.5

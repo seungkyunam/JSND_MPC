@@ -36,6 +36,14 @@ def _temporary_stack(directory):
     for source in (STACK / "stack_master/config").glob("*"):
         if source.is_file():
             _link(source, config / source.name)
+    # The preserved lap simulator predates the single-file runtime config. Give
+    # each legacy load name the same complete c2fix parameter block.
+    mpc = STACK / "stack_master/config/mpc.yaml"
+    for name in ("mpc_car.yaml", "mpc_profile_7p0.yaml", "mpc_profile_obstacle_1s.yaml"):
+        destination = config / name
+        if destination.exists() or destination.is_symlink():
+            destination.unlink()
+        _link(mpc, destination)
     _link(REPO / "stack_master/maps/test0", maps / "test0")
     return directory
 
@@ -99,7 +107,7 @@ def run():
         STACK / "controller/controller/combined/src/Controller.py",
         STACK / "controller/controller/controller_manager.py",
         STACK / "controller/controller/mpc/integrated_mpc.py",
-        STACK / "stack_master/config/mpc_profile_obstacle_1s.yaml",
+        STACK / "stack_master/config/mpc.yaml",
         STACK / "stack_master/launch/race.launch.xml",
     ]
     return {

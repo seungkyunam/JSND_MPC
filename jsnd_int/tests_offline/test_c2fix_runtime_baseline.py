@@ -1,9 +1,7 @@
 """Runtime-baseline checks for the promoted 2026-12-03 c2fix release.
 
-These tests intentionally do not edit the archived files under
-``jsnd_int/run/c2fix_20261203``.  They verify that the active runtime tree is
-the archived release and pin the intended STOP behavior after the Step57 VESC
-response-model change.
+These tests pin the final c2fix parameters and intended STOP behavior after
+the Step57 VESC response-model change.
 """
 from pathlib import Path
 from types import SimpleNamespace
@@ -17,7 +15,6 @@ from controller.combined.src.Controller import Controller
 
 REPO = Path(__file__).resolve().parents[2]
 STACK = REPO
-ARCHIVE = REPO / "jsnd_int/run/c2fix_20261203/files"
 
 
 def _params(path):
@@ -25,16 +22,7 @@ def _params(path):
 
 
 def _effective_c2fix_params():
-    values = _params(STACK / "stack_master/config/mpc_car.yaml")
-    values.update(_params(STACK / "stack_master/config/mpc_profile_7p0.yaml"))
-    values.update(_params(STACK / "stack_master/config/mpc_profile_obstacle_1s.yaml"))
-    values.update({
-        "control_loop_rate_hz": 50,
-        "mpc_deadline_s": 0.020,
-        "mpc_solver_time_limit_s": 0.015,
-        "mpc_speed_source": "integrated",
-    })
-    return values
+    return _params(STACK / "stack_master/config/mpc.yaml")
 
 
 def _stopped_controller(measured=2.0, command=2.4, status="deadline_exceeded"):
@@ -57,23 +45,6 @@ def _stopped_controller(measured=2.0, command=2.4, status="deadline_exceeded"):
         wheelbase=p["wheelbase"],
     ))
     return controller, measured
-
-
-@pytest.mark.parametrize(
-    "runtime, archived",
-    [
-        ("controller/controller/combined/src/Controller.py",
-         "controller/controller/combined/src/Controller.py"),
-        ("controller/controller/controller_manager.py",
-         "controller/controller/controller_manager.py"),
-        ("stack_master/config/mpc_profile_obstacle_1s.yaml",
-         "stack_master/config/mpc_profile_obstacle_1s.yaml"),
-        ("stack_master/launch/race.launch.xml",
-         "stack_master/launch/race.launch.xml"),
-    ],
-)
-def test_active_runtime_is_exact_c2fix_snapshot(runtime, archived):
-    assert (STACK / runtime).read_bytes() == (ARCHIVE / archived).read_bytes()
 
 
 def test_effective_release_parameters_are_c2fix():
