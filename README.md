@@ -2,6 +2,20 @@
 
 최종 실차 c2fix LTV-MPC를 공식 실행 소스로 사용하는 ROS 2 워크스페이스다. 현재 개발 기준은 Ubuntu 22.04와 ROS 2 Humble이며, NUC에서는 설치된 ROS 배포판을 `ROS_DISTRO`로 지정한다.
 
+## Claude / 실차 운영 빠른 시작
+
+Claude는 이 README와 현재 브랜치의 실제 스크립트를 먼저 확인하고, 기존 Jetson 환경을 보존하면서 아래 순서로 사용자를 안내한다. 추가 리팩토링은 요청 없이는 하지 않는다. 기존 작업 폴더에 미커밋 변경이 있으면 덮어쓰지 않는다.
+
+1. 최초: `git clone -b mpc-refactor https://github.com/seungkyunam/JSND_MPC.git JSND_MPC_test` 후 `cd JSND_MPC_test`. 기존 클론은 상태 확인 후 `git pull --ff-only`.
+2. 기존 ROS 배포판과 Python 환경을 확인하고 `source /opt/ros/$ROS_DISTRO/setup.bash`, `export ROS_DOMAIN_ID=173`, `colcon build --symlink-install --parallel-workers 2`, `source install/setup.bash`. 모든 터미널에 동일한 환경 적용. 아래 Jetson 검증 절차를 먼저 수행한다.
+3. 맵핑: 터미널 1 `ros2 run joy joy_node --ros-args -p autorepeat_rate:=20.0` (발행자 하나만), 터미널 2 `./mapping.sh track01`. 바퀴를 띄워 센서와 조작을 확인한다.
+4. 두 스틱 중립, 버튼 해제, 최신 joy/odom, 잠금 2초 및 정차 1초 이상 확인 후 터미널 3에서 `ros2 service call /simple_mux/reset_estop std_srvs/srv/Trigger '{}'`. 승인 후 host none 및 정지 확인. 왼쪽 스틱 전후진 ±1 m/s, 오른쪽 스틱 조향, A 정지 잠금. LT/RB 불필요. 방향 전환 전 완전히 정차. 물리 차단 장치 준비.
+5. 정차 및 A 잠금 후 `./save_map.sh track01` 한 번 실행. 저장 완료 확인 후 맵핑/별도 joy 종료. `./waypoint.sh track01` 실행 및 지도/경로 파일 확인. install에만 생성된 맵은 재빌드 전 소스에 복사.
+6. `./race.sh track01` 실행. 아래 자율주행 안전 검증 및 정차 상태 재승인 후 RB로 자율주행. RB를 놓아도 계속 주행하며 A로 정지한다. 종료는 물리 구동 차단 후 `./stop.sh`.
+7. MPC 튜닝: `stack_master/config/mpc.yaml`의 Objective 및 기타 항목을 수정하고 노드 재실행 후 적용값 확인. 하드웨어 보정은 `stack_master/config/vehicle.yaml`. `./rviz.sh`, `./record.sh`, `./sim.sh track01` 사용 가능(실차와 시뮬 동시 실행 금지).
+
+실제 Jetson 빌드, VESC 후진 펌웨어, 조이스틱 축 및 통신 단절 동작은 현장에서 확인해야 한다. 아래 상세 안전 절차를 생략하지 않는다.
+
 ## Jetson 실차 테스트 준비
 
 기존 실차 폴더와 가상환경을 보존한다. 새 터미널에서 기존 Jetson의 ROS 2, Python 환경과 DDS 설정을 그대로 사용하되 이전 프로젝트의 `install/setup.bash`는 로드하지 않는다. 기존 환경에 의존성이 있으면 `./setup.sh`로 재설치하지 않는다. 노트북의 빌드 산출물과 x86 바이너리는 복사하지 않는다.
