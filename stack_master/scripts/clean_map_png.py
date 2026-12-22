@@ -15,7 +15,11 @@ WHAT IT DOES (all in pixel space; size, resolution and origin are unchanged,
 so <map>.yaml and the .pbstream stay aligned)
   1. free = pixel > free_thresh (map_server semantics: p_occ < 0.196 -> >205)
   2. small closing to bridge single-pixel speckle gaps in the walls' interior
-  3. keep only the largest connected free region (drops beam streaks / blobs)
+  2b. wall barrier: pixels darker than --wall-thresh (dilated by --wall-dilate)
+      are removed again AFTER the closing, so free space can never leak through
+      a wall into the laser fans outside the track (11_30_1 bug)
+  3. keep only the largest 4-connected free region (drops beam streaks / blobs),
+     then give back the barrier dilation margin up to the real wall
   4. fill holes smaller than --min-hole (m^2); keeps the infield island
   5. smooth the outline (blur + re-threshold) and open away thin spurs
   6. verify topology: the track must be ONE region with exactly ONE hole
@@ -30,6 +34,7 @@ USAGE
   python3 clean_map_png.py 11_16_3 --preview       # also write <map>_clean_preview.png
   python3 clean_map_png.py /path/to/map_dir/name   # explicit path (no extension)
   options: --free-thresh 205 --min-hole 0.5 --smooth 2 --close 1 --dry-run
+           --wall-thresh 185 --wall-dilate 1   (--wall-thresh 0 = old leaky behaviour)
 """
 import argparse
 import os
@@ -64,8 +69,8 @@ def read_resolution(yaml_path):
     return 0.05
 
 
-def largest_component(mask):
-    n, lab, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=8)
+def largest_component(mask, connectivity=8):
+    n, lab, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=connectivity)
     if n <= 1:
         return mask
     idx = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
@@ -128,6 +133,9 @@ def main():
     ap.add_argument('--close', type=int, default=1, help='closing radius px before component pick (0=off)')
     ap.add_argument('--min-hole', type=float, default=0.5, help='fill holes smaller than this many m^2')
     ap.add_argument('--smooth', type=int, default=2, help='outline smoothing radius px (0=off)')
+    ap.add_argument('--wall-thresh', type=int, default=185,
+                    help='pixel < this is wall and is never crossed (0=off, old behaviour)')
+    ap.add_argument('--wall-dilate', type=int, default=1, help='wall barrier dilation radius px')
     ap.add_argument('--preview', action='store_true', help='write <map>_clean_preview.png (raw | clean)')
     ap.add_argument('--dry-run', action='store_true', help='do not overwrite <map>.png')
     a = ap.parse_args()
@@ -151,7 +159,19 @@ def main():
     if a.close > 0:
         k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * a.close + 1,) * 2)
         free = cv2.morphologyEx(free, cv2.MORPH_CLOSE, k)
-    track = largest_component(free)
+    if a.wall_thresh > 0:
+        wall = np.where(img < a.wall_thresh, 255, 0).astype(np.uint8)
+        not_wall = cv2.bitwise_not(wall)
+        if a.wall_dilate > 0:
+            kw = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * a.wall_dilate + 1,) * 2)
+            wall = cv2.dilate(wall, kw)
+        free = cv2.bitwise_and(free, cv2.bitwise_not(wall))
+        track = largest_component(free, connectivity=4)
+        if a.wall_dilate > 0:
+            # give back the barrier margin, but never onto the wall itself
+            track = cv2.bitwise_and(cv2.dilate(track, kw), not_wall)
+    else:
+        track = largest_component(free)
     track, _ = fill_small_holes(track, a.min_hole / (res * res))
 
     if a.smooth > 0:
@@ -159,7 +179,7 @@ def main():
         track = np.where(cv2.GaussianBlur(track, (k * 2 + 1,) * 2, 0) > 127, 255, 0).astype(np.uint8)
         ko = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))
         track = cv2.morphologyEx(track, cv2.MORPH_OPEN, ko)
-        track = largest_component(track)
+        track = largest_component(track, connectivity=4 if a.wall_thresh > 0 else 8)
         track, _ = fill_small_holes(track, a.min_hole / (res * res))
 
     holes = count_holes(track)

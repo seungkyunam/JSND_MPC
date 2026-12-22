@@ -243,10 +243,9 @@ class Controller:
     def _mpc_speed_command(self, result, measured):
         """Convert the MPC acceleration into the VESC speed setpoint.
 
-        The solver keeps using the measured odom speed as feedback. The setpoint,
-        however, is integrated from the previous setpoint: v_cmd += a*dt. Using
-        v_meas + a*dt (the solver's own first prediction) never leaves standstill,
-        because 0 + 1.5*0.025 = 0.04 m/s (~170 ERPM) keeps the wheels still.
+        The solver keeps using measured odom speed as feedback.  For a configured
+        first-order VESC response, v_dot=(v_cmd-v)/tau, invert that model here so
+        the plant realizes the acceleration used by the MPC prediction.
         Bounds: never above the speed the MPC plan itself reaches in its horizon
         (already within the profile/curvature/max_speed caps), never more than
         mpc_cmd_max_lead_mps above the measured speed (anti-windup), never < 0.
@@ -261,7 +260,9 @@ class Controller:
             # estop/TTC and the not-engaged guard still force 0 downstream.
             if self._mpc_soft_stop(measured):
                 cfg = self.lateral_mpc.config
-                self.mpc_speed_cmd = max(0.0, self.mpc_speed_cmd - cfg.max_decel * cfg.dt)
+                legacy = max(0.0, self.mpc_speed_cmd - cfg.max_decel * cfg.dt)
+                response_target = max(0.0, measured - cfg.speed_response_tau_s * cfg.max_decel)
+                self.mpc_speed_cmd = min(legacy, response_target) if cfg.speed_response_tau_s > 0. else legacy
                 self.mpc_applied_accel = 0.0
                 self.mpc_cmd_lead = self.mpc_cmd_max_lead_mps
                 return self.mpc_speed_cmd
@@ -279,8 +280,19 @@ class Controller:
             # exit); any deceleration request passes through unchanged.
             accel = min(accel, max(0.0, self.mpc_applied_accel)
                         + self.mpc_accel_jerk_mps3 * self.lateral_mpc.config.dt)
+        # A verified fresh plan that asks to accelerate must not keep integrating
+        # from a stale braking/fallback setpoint below the measured speed.  That
+        # made the VESC continue braking for several ticks after the MPC had
+        # switched to positive acceleration.  Rebase only fresh positive solves;
+        # continuation, recovery, braking and STOP behaviour remain unchanged.
+        if accel > 0.0 and result.status in ('solved', 'solved_late'):
+            base = max(base, measured)
         self.mpc_applied_accel = accel
-        command = base + accel * self.lateral_mpc.config.dt
+        cfg = self.lateral_mpc.config
+        if cfg.speed_response_tau_s > 0.:
+            command = measured + cfg.speed_response_tau_s * accel
+        else:
+            command = base + accel * cfg.dt
         # Step 52 (vehicle bag 18:20): on straights the 0.5 m/s lead clipped 62% of the
         # accelerating ticks (optimal 2.4 m/s^2, real 1.4-1.6, motor current p95 27 A).
         # A larger lead is allowed only while a fully solved plan accelerates and never
@@ -295,7 +307,8 @@ class Controller:
             # gradually instead of 1.2 -> 0.5 in one tick (0.7 m/s setpoint drop at corner
             # exit). Plan peak / max_speed caps below still bound the command; any
             # decelerating tick or other status drops to the 0.5 lead immediately.
-            lead = max(lead, self.mpc_cmd_lead - self.ACCEL_LEAD_RAMP_PER_TICK_MPS)
+            lead = max(lead, self.mpc_cmd_lead
+                       - self.ACCEL_LEAD_RAMP_MPS2 * self.lateral_mpc.config.dt)
         self.mpc_cmd_lead = lead
         upper = min(float(np.max(result.predicted[:, 3])), measured + lead,
                     self.lateral_mpc.config.max_speed)  # hard cap: remove solver tolerance
@@ -307,6 +320,8 @@ class Controller:
             predicted_speed_mps=result.predicted[:, 3].tolist(),
             optimal_accel_horizon_mps2=result.controls[:, 0].tolist(),
             command_unclipped_mps=float(command), command_clipped_mps=self.mpc_speed_cmd,
+            response_tau_s=float(cfg.speed_response_tau_s),
+            response_compensated=bool(cfg.speed_response_tau_s > 0.),
             command_upper_mps=float(upper), lead_limit_mps=float(measured + lead), lead_mps=float(lead),
             jerk_limited=bool(accel < result.acceleration - 1e-6),
             lead_limited=bool(command > measured + lead + 1e-6),
@@ -318,7 +333,9 @@ class Controller:
     # 1.2 -> 0.5 for one tick = 0.7 m/s command drop (hesitation). Real braking inside the
     # horizon (>= 0.2 m/s in the bag) still counts as braking.
     ACCEL_LEAD_PLAN_DROP_TOL_MPS = 0.05
-    ACCEL_LEAD_RAMP_PER_TICK_MPS = 0.05  # 1.2 -> 0.5 lead over ~14 ticks (~0.3 s)
+    # 0.05 m/s per tick at the original 50 Hz, expressed per second so changing
+    # controller frequency does not change the physical acceleration ramp.
+    ACCEL_LEAD_RAMP_MPS2 = 2.5
 
     @classmethod
     def _plan_never_brakes(cls, speeds):
@@ -336,6 +353,25 @@ class Controller:
         status = str(getattr(self.mpc_result, 'status', ''))
         return (not status.startswith(self.HARD_STOP_PREFIXES) and self.mpc_stop_ticks <= self.mpc_fallback_max_ticks and self.mpc_speed_cmd is not None
                 and self.mpc_speed_cmd > 0.0 and measured > self.STANDSTILL_NOISE_MPS)
+
+    def _mpc_stop_steering(self, result, measured, rear, waypoints):
+        """Steering while the MPC requests STOP (speed still ramps down unchanged).
+        12-03 (bag 145528): holding and then recentering to 0 while still rolling at
+        1-2.5 m/s in corner 2 (needed L*kappa -0.2..-0.3) drove the car 0.2-0.3 m further
+        out every time. While moving on a valid pose, follow the local path with the
+        rate-limited pure pursuit used by envelope recovery; at standstill or on a hard
+        stop (input/behaviour failure) keep the previous hold/recenter behaviour."""
+        status = str(getattr(result, 'status', ''))
+        if measured > self.STANDSTILL_NOISE_MPS and not status.startswith(self.HARD_STOP_PREFIXES):
+            try:
+                steering = self._envelope_recovery_steering(rear, waypoints)
+                if np.isfinite(steering):
+                    return steering
+            except (ValueError, IndexError, TypeError):
+                pass
+        if self._mpc_soft_stop(measured):
+            return float(self.curr_steering_angle)  # hold during the soft-stop ramp (no corner jolt)
+        return self._mpc_recenter_steering()
 
     def _mpc_recenter_steering(self):
         """Steering while the MPC requests STOP: move the last applied steering toward 0
@@ -434,7 +470,10 @@ class Controller:
         # force 0 downstream; TRAILING and all other STOP reasons are unchanged.
         recovery = (not result.success and self.mpc_envelope_recovery_speed_mps > 0.0
                     and self.mpc_trailing_cap is None
-                    and str(result.status).endswith(':outside_heading_envelope')
+                    and (str(result.status).endswith(':outside_heading_envelope')
+                         # 12-03 (bag 145528, corner 2): the MEASURED pose is inside the
+                         # envelope, only the return plan's prediction is not -> same creep.
+                         or str(result.status).startswith('nonlinear_prediction_outside_envelope'))
                     and measured <= self.mpc_envelope_recovery_speed_mps + 0.1)
         if recovery:
             result = dataclasses.replace(result, status='envelope_recovery:' + str(result.status))
@@ -449,10 +488,8 @@ class Controller:
                     rear.reshape(1, 3))
         if result.success:
             steering = result.steering
-        elif self._mpc_soft_stop(measured):
-            steering = float(self.curr_steering_angle)  # hold during the soft-stop ramp (no corner jolt)
         else:
-            steering = self._mpc_recenter_steering()
+            steering = self._mpc_stop_steering(result, measured, rear, waypoints)
         self.record_applied_steering(steering, published=False)
         speed_cmd = self._mpc_speed_command(result, measured)
         if self.mpc_trailing_cap is not None:

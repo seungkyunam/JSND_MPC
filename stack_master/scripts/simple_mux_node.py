@@ -29,6 +29,9 @@ class SimpleMuxNode(Node):
         self.declare_parameter('rate_hz',                        50.0)
         self.declare_parameter('joy_max_speed',                  4.0)
         self.declare_parameter('joy_max_steer',                  0.4)
+        # physical pad steering axis: 0 = left stick X (push right -> axes<0 -> right turn).
+        # The keyboard source (/joy_keyboard) keeps axes[3].
+        self.declare_parameter('joy_steer_axis',                 0)
         self.declare_parameter('joy_freshness_threshold',        1.0)
         self.declare_parameter('servo_min',                      0.15)
         self.declare_parameter('servo_max',                      0.85)
@@ -66,6 +69,10 @@ class SimpleMuxNode(Node):
         self.use_estop = p('use_estop')
         self.max_speed               = p('joy_max_speed')
         self.max_steer               = p('joy_max_steer')
+        self.joy_steer_axis          = int(p('joy_steer_axis'))
+        if joy_topic != '/joy':
+            # re-published pads (mapping_joy_node -> /joy_mapping) already put steering in axes[3]
+            self.joy_steer_axis = 3
         self.joy_freshness_threshold = p('joy_freshness_threshold')
 
         servo_offset = p('steering_angle_to_servo_offset')
@@ -87,6 +94,7 @@ class SimpleMuxNode(Node):
         # then overridable at runtime by the pitwall panel via ego_control_topic.
         # False = joy (physical pad on joy_topic), True = keyboard (keyboard_joy_topic).
         self.use_keyboard = p('use_keyboard')
+        self._prev_buttons = {}   # src -> (LB, RB) of the last Joy msg (legacy toggle edges)
 
         self.create_subscription(AckermannDriveStamped, in_topic,           self._drive_cb,         10)
         self.create_subscription(Joy,                   joy_topic,          self._joy_cb,           10)
@@ -209,36 +217,53 @@ class SimpleMuxNode(Node):
     def _joy_cb(self, msg):
         # physical pad: honoured only while joy is the selected source
         if not self.use_keyboard:
-            self._handle_joy(msg)
+            self._handle_joy(msg, self.joy_steer_axis, 'joy')
 
     def _joy_keyboard_cb(self, msg):
         # keyboard_joy_node: honoured only while keyboard is the selected source
         if self.use_keyboard:
-            self._handle_joy(msg)
+            self._handle_joy(msg, 3, 'keyboard')
 
-    def _joy_to_drive(self, msg):
-        # legacy manual mapping, unchanged: left stick Y x joy_max_speed, right stick X x joy_max_steer
+    def _joy_to_drive(self, msg, steer_axis=3):
+        # speed unchanged: left stick Y x joy_max_speed. Steering: axes[steer_axis] x joy_max_steer
+        # (ROS joy: stick left = +1 = left turn, stick right = -1 = right turn; centre 0 = straight).
         drive = AckermannDriveStamped()
         drive.header.stamp = self.get_clock().now().to_msg()
-        drive.drive.steering_angle = msg.axes[3] * self.max_steer if len(msg.axes) > 3 else 0.0
+        drive.drive.steering_angle = (msg.axes[steer_axis] * self.max_steer
+                                      if 0 <= steer_axis < len(msg.axes) else 0.0)
         drive.drive.speed          = msg.axes[1] * self.max_speed  if len(msg.axes) > 1 else 0.0
         return drive
 
-    def _handle_joy(self, msg):
+    def _handle_joy(self, msg, steer_axis=3, src='joy'):
         if self.safety_mode:     # A latches the E-stop; LB manual / RB autodrive via the gate
             self.gate.on_joy(msg.buttons, self._now_s())
             self._flush_gate_events()
             if self.gate.host == 'humandrive':
-                self.human_drive = self._joy_to_drive(msg)
+                self.human_drive = self._joy_to_drive(msg, steer_axis)
             return
-        use_human = msg.buttons[4] if len(msg.buttons) > 4 else False
-        use_auto  = msg.buttons[5] if len(msg.buttons) > 5 else False
+        # Legacy mode: LB (buttons[4]) TOGGLES human drive on its rising edge, so the
+        # sticks alone drive once it is on; press LB again -> idle (zero command via
+        # _loop). RB (buttons[5]) rising edge -> autodrive. Edges are tracked per
+        # source, so keyboard_joy / mapping_joy (buttons[4] held at 1 as a mode
+        # level) engage once and stay engaged. safety_mode above is unchanged.
+        human = bool(msg.buttons[4]) if len(msg.buttons) > 4 else False
+        auto  = bool(msg.buttons[5]) if len(msg.buttons) > 5 else False
+        prev_human, prev_auto = self._prev_buttons.get(src, (False, False))
+        self._prev_buttons[src] = (human, auto)
 
-        if use_human:
-            self.human_drive   = self._joy_to_drive(msg)
-            self.current_host  = 'humandrive'
-        elif use_auto:
+        if human and not prev_human:
+            if self.current_host == 'humandrive':
+                self.current_host = 'idle'
+                self.get_logger().info('human drive OFF (LB)')
+            else:
+                self.current_host = 'humandrive'
+                self.get_logger().info('human drive ON (LB)')
+        elif auto and not prev_auto:
             self.current_host = 'autodrive'
+            self.get_logger().info('autodrive ON (RB)')
+
+        if self.current_host == 'humandrive':
+            self.human_drive = self._joy_to_drive(msg, steer_axis)
 
 
 def main(args=None):

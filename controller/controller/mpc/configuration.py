@@ -15,11 +15,15 @@ MPC_DEFAULTS = {
     'mpc_max_steer_rate_radps': 0.0,
     'mpc_horizon': 20,
     'mpc_preview_dt': .1,
+    'mpc_preview_grid_power': 1.0,
     'mpc_braking_preview_ratio': .85,
+    'mpc_braking_recovery_max_mps': .30,
     'mpc_max_speed_mps': 3.0,
     'mpc_max_accel_mps2': 1.5,
     'mpc_max_decel_mps2': 2.5,
     'mpc_max_lateral_accel_mps2': 3.0,
+    'mpc_lateral_plan_fraction': .85,
+    'mpc_terminal_speed_mps': 0.0,
     'mpc_q_position': 12.0,
     'mpc_q_speed': 8.0,
     'mpc_r_accel': .15,
@@ -52,8 +56,11 @@ MPC_DEFAULTS = {
     'mpc_history_prediction': False,
     # Step 47 (integrated only; 0 = previous behaviour)
     'mpc_brake_lead_s': 0.,
+    'mpc_speed_response_tau_s': 0.,
+    'mpc_cap_lead_uses_tau': True,   # step 57: False = curvature caps lead by mpc_brake_lead_s only
     'mpc_steer_preview_s': 0.,
     'mpc_time_weighted_accel_cost': False,
+    'mpc_time_scaled_objective': False,
 }
 
 
@@ -92,9 +99,13 @@ def make_config(values, wheelbase, wheelbase_explicit, loop_rate):
     return IntegratedConfig(
         wheelbase=wheelbase, dt=1.0 / loop_rate,
         braking_preview_ratio=values['mpc_braking_preview_ratio'],
-        preview_dt=values['mpc_preview_dt'], max_speed=values['mpc_max_speed_mps'],
+        braking_recovery_max_mps=values['mpc_braking_recovery_max_mps'],
+        preview_dt=values['mpc_preview_dt'], preview_grid_power=values['mpc_preview_grid_power'],
+        max_speed=values['mpc_max_speed_mps'],
         max_accel=values['mpc_max_accel_mps2'], max_decel=values['mpc_max_decel_mps2'],
         max_lateral_accel=values['mpc_max_lateral_accel_mps2'],
+        lateral_plan_fraction=values['mpc_lateral_plan_fraction'],
+        terminal_speed_mps=values['mpc_terminal_speed_mps'],
         q_speed=values['mpc_q_speed'], r_accel=values['mpc_r_accel'],
         max_steer=values['mpc_max_steer_rad'],
         max_steer_rate=values['mpc_max_steer_rate_radps'],
@@ -106,6 +117,9 @@ def make_config(values, wheelbase, wheelbase_explicit, loop_rate):
         max_tracking_error=values['mpc_max_tracking_error_m'],
         max_heading_error=values['mpc_max_heading_error_rad'],
         brake_lead_s=float(values['mpc_brake_lead_s']),
+        speed_response_tau_s=float(values['mpc_speed_response_tau_s']),
+        cap_lead_uses_tau=bool(values['mpc_cap_lead_uses_tau']),
         steer_preview_s=float(values['mpc_steer_preview_s']),
         time_weighted_accel_cost=values['mpc_time_weighted_accel_cost'],
+        time_scaled_objective=values['mpc_time_scaled_objective'],
     )
