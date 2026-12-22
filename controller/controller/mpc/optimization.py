@@ -641,6 +641,8 @@ class IntegratedMPC:
                 turn_reach = np.maximum(reachable, turn_reach)
             recovery_floor = reachable
             recovery_tol = c.braking_recovery_max_mps
+            # Step 59: limit steering reserve independently of STOP acceptance.
+            reserve_tol = min(recovery_tol, self.BRAKING_RECOVERY_TOL)
             deficit = float(np.max(reachable-caps))
             braking_recovery = deficit > 1e-4
             if braking_recovery:
@@ -655,7 +657,7 @@ class IntegratedMPC:
                         or float(np.max(reachable-self._reference(state, path, periods)[2]))
                         > recovery_tol):
                     return self._fail('braking_envelope_infeasible', previous_steering, started)
-                recovery_floor = np.maximum(reachable, np.minimum(turn_reach, caps+recovery_tol))
+                recovery_floor = np.maximum(reachable, np.minimum(turn_reach, caps+reserve_tol))
                 caps = np.maximum(caps, recovery_floor+1e-4)
             m = np.zeros((4, 2*n))
             b = np.array([0., 0., state[2], state[3]])
@@ -824,7 +826,7 @@ class IntegratedMPC:
                 short = float(np.max(reachable-actual_caps))
                 if not braking_recovery and 0. < short <= recovery_tol:
                     braking_recovery = True
-                    recovery_floor = np.maximum(reachable, np.minimum(turn_reach, actual_caps+recovery_tol))
+                    recovery_floor = np.maximum(reachable, np.minimum(turn_reach, actual_caps+reserve_tol))
                 if braking_recovery:
                     floor = recovery_floor+2*self.QP_ROW_TOL+1e-4   # QP residual above the brake floor
                     actual_caps = np.maximum(actual_caps, floor)
