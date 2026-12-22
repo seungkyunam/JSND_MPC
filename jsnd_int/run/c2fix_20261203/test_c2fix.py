@@ -1,5 +1,5 @@
 """12-03 corner-2 stop fix (bag step45_mpc_20261203_145528). Offline, no ROS graph.
-Run: PYTHONPATH=~/JSND_INT_FINAL/src/racing_stack/controller:~/JSND_INT/pydeps \
+Run: PYTHONPATH=~/JSND_INT_FINAL/src/racing_stack/controller:~/JSND_INT_FINAL/pydeps \
      python3 -m pytest -q test_c2fix.py   (uses ~/JSND_INT/tests_offline helpers)"""
 import os, sys
 sys.path.insert(0, os.path.expanduser('~/JSND_INT/tests_offline'))

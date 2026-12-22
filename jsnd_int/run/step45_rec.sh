@@ -12,7 +12,7 @@ case "$M" in pp|mpc) ;; *) echo 'mode must be pp or mpc'; exit 2;; esac
 pgrep -f '[v]esc_driver_node' >/dev/null || { echo "ABORT: vehicle stack not running"; exit 1; }
 tmux has-session -t rec 2>/dev/null && { echo "ABORT: tmux 'rec' exists"; exit 1; }
 H=$HOME
-vehicle_overlay=${JSND_INT_OVERLAY:-$H/JSND_INT}
+vehicle_overlay=${JSND_INT_OVERLAY:-$H/JSND_INT_FINAL}
 mkdir -p "$H/bench_logs/bags"
 OUT=$H/bench_logs/bags/step45_${M}_$(date +%Y%m%d_%H%M%S)
 T="/car_state/odom /car_state/odom_frenet /pf/pose/odom /vesc/sensors/imu_corrected /imu/data \

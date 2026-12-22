@@ -12,7 +12,7 @@
   <arg name="mux_rate_hz" default="$(eval &quot;'100' if '$(var controller)' == 'mpc' else '50'&quot;)"
        description="simple_mux output rate. Default 100 Hz for controller:=mpc, legacy 50 Hz otherwise."/>
   <arg name="joy_max_speed" default="$(eval &quot;'1.0' if '$(var controller)' == 'mpc' else '4.0'&quot;)"/>
-  <arg name="mpc_pydeps" default="$(env HOME)/JSND_INT/pydeps"
+  <arg name="mpc_pydeps" default="$(env HOME)/JSND_INT_FINAL/pydeps"
        description="Directory holding only the osqp package; prepended to PYTHONPATH of controller_manager in mpc mode only."/>
   <!-- controller:=pp (unchanged legacy node) -->
   <node pkg="controller" exec="controller_manager" name="controller_manager" output="screen"

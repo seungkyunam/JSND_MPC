@@ -1,0 +1,21 @@
+JSND_MPC 실차 하드웨어 정지 검증 기록
+차량: jsnd (Jetson, VESC FW 7.0 / 60_MK6, /dev/ttyACM0)
+일자: 2026-11-20
+담당: 운영자(사용자) 승인 하에 Claude Code 실행
+
+[명령 끊김 시 정지 - actuator watchdog]
+방법: 바퀴 4개 공중, 차체 고정. vesc_driver_node 단독 실행(JSND 스택 미실행).
+      /vesc/commands/motor/speed 923 ERPM(0.2 m/s 상당) + servo 0.487 을 50 Hz로 2초 발행 후
+      발행 프로세스를 SIGKILL. /vesc/sensors/core 50 Hz 기록.
+결과: 마지막 명령 ~1795154627.64 → duty=0 / 전류 차단 1795154627.841 (약 0.20 s)
+      ERPM 0 도달 1795154628.141 (약 0.50 s). 고장 코드 0, 입력 전압 11.90 V.
+      참고: 923 ERPM 명령에 대해 실제 ~460-530 ERPM으로 추종(무부하 저속).
+판정: 통과. watchdog_timeout_s = 0.2
+
+[독립 비상정지]
+수단(운영자 결정, 0.2 m/s 저속 시험 한정):
+  1) 게임패드 A 버튼(buttons[0]) -> /mpc_vehicle/estop_clear=false -> gate latch 정지
+     (신호 수준 확인 완료: 누르는 즉시 estop_clear=False)
+  2) 명령 끊김 시 VESC 0.2 s 내 출력 차단(위 시험)
+  3) 배터리 분리 / 전원 스위치 차단(ROS와 무관한 물리 차단)
+주의: 전용 하드웨어 kill 스위치는 없음. A 버튼에 의한 실제 모터 정지는 bench(바퀴 공중)에서 확인 예정.

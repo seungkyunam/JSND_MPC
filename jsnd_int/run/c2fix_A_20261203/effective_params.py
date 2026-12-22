@@ -82,7 +82,7 @@ def main():
         print('FAIL: keys other than the four candidate keys differ from', ref, other)
     # MPC config validation exactly as controller_manager does it (no ROS needed)
     sys.path.insert(0, str(HOME / 'JSND_INT_FINAL/src/racing_stack/controller'))
-    sys.path.insert(0, str(HOME / 'JSND_INT/pydeps'))   # race.launch mpc_pydeps default (osqp)
+    sys.path.insert(0, str(HOME / 'JSND_INT_FINAL/pydeps'))   # race.launch mpc_pydeps default (osqp)
     from controller.mpc.configuration import MPC_DEFAULTS, make_config
     from controller.mpc.integrated_mpc import IntegratedMPC
     vals = {k: eff.get(k, v) for k, v in MPC_DEFAULTS.items()}

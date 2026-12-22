@@ -9,7 +9,7 @@ driven; the vehicle is a rear-axle kinematic bicycle with a steering servo (rate
 numbers are ASSUMPTIONS (not measured on the car) and identical for both controllers.
 
   source /opt/ros/jazzy/setup.bash; source ~/JSND_INT/install/setup.bash
-  PYTHONPATH=~/JSND_INT/src/racing_stack/controller:~/JSND_INT/pydeps:$PYTHONPATH \
+  PYTHONPATH=~/JSND_INT/src/racing_stack/controller:~/JSND_INT_FINAL/pydeps:$PYTHONPATH \
       python3 ~/JSND_INT/tests_offline/lap_sim.py [--ctrl pp|mpc|both] [--profile 5p0] [--set k=v ...]
 """
 import argparse

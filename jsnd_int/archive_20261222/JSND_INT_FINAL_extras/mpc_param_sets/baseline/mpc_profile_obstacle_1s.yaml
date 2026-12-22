@@ -1,0 +1,34 @@
+# c16bced final one-second obstacle profile. In the final vehicle branch this is
+# loaded after the existing staged speed-ceiling file. It intentionally does not
+# set mpc_max_speed_mps: the selected lowspeed through 10p0 overlay remains the operator gate.
+# Objective weights and physical limits are not tuned here beyond the validated
+# c16bced configuration.
+controller_manager:
+  ros__parameters:
+    mpc_speed_source: integrated
+    mpc_horizon: 10
+    mpc_preview_dt: 0.10888888888888888
+    mpc_preview_grid_power: 1.5
+    mpc_time_scaled_objective: true
+    mpc_time_weighted_accel_cost: false
+    mpc_q_position: 20.0
+    mpc_q_speed: 20.0
+    mpc_r_accel: 0.05
+    mpc_braking_recovery_max_mps: 1.0
+    # Step 58 (15:03 7p0 log, post-Step 57): laps 17.0/10.1 s, 6 manual takeovers, all STOP/
+    # envelope events at s~7-9 (kappa 1.12). Plan ay 4.5*0.85=3.8 > real-car demonstrated ~3.3 and
+    # kinematic steer L*kappa=0.35 of 0.4 rad -> slip + steering saturation -> wide corner.
+    # 0.78 -> plan ay 3.5. Sim (11_30_1, tau.28/dec2.8): lap +0.10 s, max |d| 0.124->0.074 m.
+    # Previous: 0.85. VESC/steer/estop limits unchanged.
+    mpc_lateral_plan_fraction: 0.78
+    # Step 57 (11_30_1 7p0 logs 14:27/14:37): VESC current braking (brake_current_max 10 A,
+    # unchanged) measured 2.0 m/s^2 p50 / 2.5-2.9 p90 and tau~0.25-0.3 s, but the plan
+    # assumed 5 m/s^2 and tau 0.12 -> corner-2 entry overspeed -> braking/tracking envelope
+    # STOP chain -> stop in the corner (laps 9.4/16.5 s). Previous: decel 5.0 (mpc_car.yaml),
+    # tau 0.12 (mpc_car.yaml), brake_lead 0.08, tau also shifted the curvature caps.
+    mpc_brake_lead_s: 0.10
+    mpc_max_decel_mps2: 3.0
+    mpc_speed_response_tau_s: 0.25
+    mpc_cap_lead_uses_tau: false
+    mpc_steer_preview_s: 0.03
+    mpc_cmd_accel_lead_mps: 1.2

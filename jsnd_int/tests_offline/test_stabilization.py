@@ -5,7 +5,7 @@ bench_20261122_mpc_inputs.npz holds /car_state/odom state, the 70 local waypoint
 /behavior_strategy and the previously published steering for ticks of the three
 "osqp: maximum iterations reached" lock windows and three driving windows.
 
-  PYTHONPATH=~/JSND_INT/src/racing_stack/controller:~/JSND_INT/pydeps:$PYTHONPATH \
+  PYTHONPATH=~/JSND_INT/src/racing_stack/controller:~/JSND_INT_FINAL/pydeps:$PYTHONPATH \
       python3 -m pytest -q ~/JSND_INT/tests_offline
 """
 import collections

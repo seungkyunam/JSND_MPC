@@ -8,7 +8,7 @@ PROFILE=${1:?profile: lowspeed|1p5|2p25|3p0|4p0|5p0|6p0|7p0|8p0|9p0|10p0}; MAP=$
 case $PROFILE in lowspeed|1p5|2p25|3p0|4p0|5p0|6p0|7p0|8p0|9p0|10p0) ;; *) echo "ABORT: staged speed-only profile required"; exit 2;; esac
 [ "$(id -u)" -eq 0 ] && { echo "ABORT: run as jsnd, not root/sudo"; exit 1; }
 [ "$(hostname)" = "jsnd" ] || { echo "ABORT: run on Jetson (ssh jsnd@172.20.10.4)"; exit 1; }
-vehicle_overlay=${JSND_INT_OVERLAY:-$HOME/JSND_INT}
+vehicle_overlay=${JSND_INT_OVERLAY:-$HOME/JSND_INT_FINAL}
 CFG=$vehicle_overlay/install/stack_master/share/stack_master/config
 [ -f "$CFG/mpc_profile_${PROFILE}.yaml" ] || { echo "unknown profile $PROFILE (in $CFG):"; ls "$CFG" | sed -n 's/^mpc_profile_\(.*\)\.yaml$/  \1/p'; exit 1; }
 [ -f "$vehicle_overlay/install/stack_master/share/stack_master/maps/$MAP/$MAP.yaml" ] || { echo "unknown map $MAP"; exit 1; }

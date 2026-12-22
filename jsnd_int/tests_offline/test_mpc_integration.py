@@ -1,7 +1,7 @@
 """Offline checks for the JSND_INT integrated MPC wiring (no ROS graph, no hardware).
 
 Run with the overlay sourced and osqp on PYTHONPATH:
-  PYTHONPATH=~/JSND_INT/pydeps:$PYTHONPATH python3 -m pytest -q ~/JSND_INT/tests_offline
+  PYTHONPATH=~/JSND_INT_FINAL/pydeps:$PYTHONPATH python3 -m pytest -q ~/JSND_INT/tests_offline
 """
 import inspect
 import json

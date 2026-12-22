@@ -1,0 +1,22 @@
+{
+  "vehicle_id": "jsnd",
+  "vehicle_config": "/home/jsnd/JSND_MPC/mpc-build.vehicle-assets/vehicle_config.yaml",
+  "static_transforms": "/home/jsnd/JSND_MPC/mpc-build.vehicle-assets/static_transforms.yaml",
+  "wheelbase": 0.324,
+  "pose_to_rear_axle_m": 0.0,
+  "max_steer_rad": 0.15,
+  "max_steer_rate_radps": 0.3,
+  "speed_limit_mps": 0.2,
+  "acceleration_mps2": 0.2,
+  "deceleration_mps2": 0.5,
+  "lateral_acceleration_mps2": 0.5,
+  "geometry_confirmed": true,
+  "bench_authorized": true,
+  "independent_estop_verified": true,
+  "actuator_watchdog_verified": true,
+  "watchdog_timeout_s": 0.2,
+  "hardware_verification_record": "/home/jsnd/JSND_MPC/mpc-build.vehicle-assets/hardware_verification.txt",
+  "estop_source_node": "/mpc_vehicle_estop",
+  "joy_source_node": "/joy_node",
+  "drive_approval": ""
+}

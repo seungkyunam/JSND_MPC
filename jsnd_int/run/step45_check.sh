@@ -4,7 +4,7 @@
 M=${1:?mode}
 case "$M" in pp|mpc) ;; *) echo 'mode must be pp or mpc'; exit 2;; esac
 source /opt/ros/jazzy/setup.bash; source "$HOME/JSND/install/local_setup.bash"
-vehicle_overlay=${JSND_INT_OVERLAY:-$HOME/JSND_INT}; source "$vehicle_overlay/install/local_setup.bash"
+vehicle_overlay=${JSND_INT_OVERLAY:-$HOME/JSND_INT_FINAL}; source "$vehicle_overlay/install/local_setup.bash"
 export ROS_DOMAIN_ID=173 RMW_IMPLEMENTATION=rmw_cyclonedds_cpp CYCLONEDDS_URI="file://$HOME/JSND/src/racing_stack/cyclonedds.xml"
 failed=0
 if [[ "$M" == mpc ]]; then

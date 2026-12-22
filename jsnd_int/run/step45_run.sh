@@ -12,7 +12,7 @@ if pgrep -f '[v]esc_driver_node|[r]ace.launch.xml' >/dev/null; then
 fi
 source /opt/ros/jazzy/setup.bash
 source "$HOME/JSND/install/local_setup.bash"
-vehicle_overlay=${JSND_INT_OVERLAY:-$HOME/JSND_INT}
+vehicle_overlay=${JSND_INT_OVERLAY:-$HOME/JSND_INT_FINAL}
 source "$vehicle_overlay/install/local_setup.bash"
 export ROS_DOMAIN_ID=173 RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
 export CYCLONEDDS_URI="file://$HOME/JSND/src/racing_stack/cyclonedds.xml"

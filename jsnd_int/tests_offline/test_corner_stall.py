@@ -1,7 +1,7 @@
 """2026-11-22 corner stall fix (2p25 profile, 50 Hz, N=10): profile refinement,
 steering-rate-consistent speed caps, bounded plan continuation on compute-budget misses.
 
-  PYTHONPATH=~/JSND_INT/src/racing_stack/controller:~/JSND_INT/pydeps:$PYTHONPATH \
+  PYTHONPATH=~/JSND_INT/src/racing_stack/controller:~/JSND_INT_FINAL/pydeps:$PYTHONPATH \
       python3 -m pytest -q ~/JSND_INT/tests_offline/test_corner_stall.py
 """
 import collections
