@@ -1,17 +1,9 @@
 #!/usr/bin/env python3
-"""Frozen deterministic plant used only for the c2fix regression baseline."""
-"""Offline closed-loop lap simulation on 11_18_6: legacy PP vs integrated MPC with the SAME
-speed plan (/global_waypoints iqp raceline x speed_scaling.yaml sectors -> GlobalTracking
-local window, exactly as state_machine builds /local_waypoints in GB_TRACK).
+"""Frozen test0 kinematic plant for the c2fix regression and offline experiments.
 
-No ROS graph, no hardware. The real Controller class (controller_manager's inner loop) is
-driven; the vehicle is a rear-axle kinematic bicycle with a steering servo (rate limit +
-1 tick delay) and a VESC speed loop (first-order, accel/decel saturation). These actuator
-numbers are ASSUMPTIONS (not measured on the car) and identical for both controllers.
-
-  source /opt/ros/jazzy/setup.bash; source ~/JSND_INT/install/setup.bash
-  PYTHONPATH=~/JSND_INT/src/racing_stack/controller:~/JSND_INT/pydeps:$PYTHONPATH \
-      python3 ~/JSND_INT/tests_offline/lap_sim.py [--ctrl pp|mpc|both] [--profile 5p0] [--set k=v ...]
+Uses the actual MPC controller and checked-in test0 waypoints. No ROS graph or
+hardware. The steering servo and VESC response are assumed plant models.
+Use the repository-root test0.sh wrapper for supported experiments.
 """
 import argparse
 import collections
@@ -22,10 +14,9 @@ from pathlib import Path
 import numpy as np
 import yaml
 
-import os
-ROOT = Path.home() / 'JSND_INT_FINAL/src/racing_stack/stack_master'
+ROOT = Path(__file__).resolve().parents[2] / 'stack_master'
 CFG = ROOT / 'config'
-MAP = ROOT / ('maps/'+os.environ.get('SIM_MAP','11_30_1'))
+MAP = ROOT / 'maps/test0'
 
 # ---- actuator assumptions (same for PP and MPC) ----
 SERVO_RATE = 6.0       # rad/s  (typical hobby servo ~0.1 s/60deg; NOT measured)
@@ -78,9 +69,9 @@ def build(ctrl, profile, overrides, rate):
     p.update(params(CFG / 'dynamic_controller.yaml'))
     from controller.mpc.config import MPC_DEFAULTS, make_config
     from controller.mpc.optimization import IntegratedMPC
-    p.update(params(CFG / 'mpc_car.yaml'))
-    p.update(params(CFG / f'mpc_profile_{profile}.yaml'))
-    p.update(params(CFG / 'mpc_profile_obstacle_1s.yaml'))
+    if profile != '7p0':
+        raise ValueError('Only the official 7p0 configuration is supported')
+    p.update(params(CFG / 'mpc.yaml'))
     p.update({'mpc_history_prediction': True, 'mpc_heading_robust': False,
               'mpc_final_vehicle_config': True})
     p.update({'mpc_deadline_s': .02, 'mpc_solver_time_limit_s': .02})
@@ -106,6 +97,9 @@ def build(ctrl, profile, overrides, rate):
                  mpc_fallback_max_ticks=max(1, round(v_['mpc_fallback_max_s'] * rate)),
                  mpc_latency_comp_s=v_['mpc_latency_comp_s'])
     c = Controller(**kw, **extra, logger_info=lambda *a, **k: None, logger_warn=lambda *a, **k: None)
+    # Match the ROS adapter's command conversion settings.
+    c.mpc_cmd_accel_lead_mps = p['mpc_cmd_accel_lead_mps']
+    c.mpc_accel_jerk_mps3 = p['mpc_accel_jerk_mps3']
     return c, p
 
 
@@ -135,7 +129,7 @@ def mpc_layers(cfg, state, path):
             'brake_preview': f(caps), 'kappa_path': f(kap)}
 
 
-def simulate(ctrl='pp', profile='5p0', overrides=None, rate=50, laps=2, t_max=60.0, log_every=0,
+def simulate(ctrl='mpc', profile='7p0', overrides=None, rate=50, laps=2, t_max=60.0, log_every=0,
              servo_delay_ticks=1, noise_pos=0.0, noise_v=0.0, offset_d=0.0, offset_yaw=0.0, seed=0):
     rng = np.random.default_rng(seed)
     c, p = build(ctrl, profile, overrides or {}, rate)
@@ -242,8 +236,8 @@ def simulate(ctrl='pp', profile='5p0', overrides=None, rate=50, laps=2, t_max=60
 def main():
     global VESC_TAU, REAL_DEADLINES, VESC_ACC, VESC_DEC
     ap = argparse.ArgumentParser()
-    ap.add_argument('--ctrl', default='both')
-    ap.add_argument('--profile', default='5p0')
+    ap.add_argument('--ctrl', choices=['mpc'], default='mpc')
+    ap.add_argument('--profile', choices=['7p0'], default='7p0')
     ap.add_argument('--rate', type=int, default=50)
     ap.add_argument('--laps', type=int, default=2)
     ap.add_argument('--set', nargs='*', default=[])

@@ -2,6 +2,57 @@
 
 최종 실차 c2fix LTV-MPC를 공식 실행 소스로 사용하는 ROS 2 워크스페이스다. 현재 개발 기준은 Ubuntu 22.04와 ROS 2 Humble이며, NUC에서는 설치된 ROS 배포판을 `ROS_DISTRO`로 지정한다.
 
+## test0 오프라인 시뮬레이션 (MPC 실험용)
+
+Ubuntu/Linux의 Python 3.10 이상에서 실행합니다. Jetson, ROS 2, colcon, RViz 없이
+저장소에 포함된 test0 맵과 실제 MPC 컨트롤러를 이용해 랩타임·횡오차·계산시간을
+측정합니다. 맵/실차 설정은 변경하지 않으며, 장애물 없는 트랙만 지원합니다.
+
+최초 1회:
+
+```bash
+git clone -b mpc-refactor https://github.com/seungkyunam/JSND_MPC.git
+cd JSND_MPC
+python3 -m venv .venv-test0   # Ubuntu에서 venv가 없으면 sudo apt install python3-venv
+.venv-test0/bin/python -m pip install -r requirements-test0.txt
+```
+
+실행 (별도 activate / ROS source 불필요):
+
+```bash
+./test0.sh
+./test0.sh --horizon 20 --prediction-s 1.0 --rate 50 --laps 10 --output sim-results/n20_50hz.json
+./test0.sh --horizon 10 --prediction-s 2.0 --rate 75 --laps 10 --output sim-results/n10_75hz.json
+./test0.sh --help
+```
+
+| 옵션 | 의미 | 기본값 |
+|---|---|---|
+| `--horizon` | 미래 예측 단계 수 N (2~100) | 10 |
+| `--prediction-s` | 전체 예측시간 [초] | 1.0 |
+| `--rate` | 제어주파수 [Hz]: 25, 50, 75, 100 | 50 |
+| `--grid-power` | 비균일 예측 격자 지수 (1~3) | 1.5 |
+| `--laps` | 측정 랩 수 (워밍업 1랩 별도) | 10 |
+| `--seed` | 위치 노이즈 난수 시드 | 0 |
+| `--max-time` | 최대 가상 주행시간 [초] | 180 |
+| `--output` | 결과 JSON 경로 (미지정 시 표준 출력만) | 없음 |
+
+첫 MPC 단계는 제어주기 1/rate, 이후 N-1개 단계의 평균 간격은
+(prediction-s - 1/rate)/(N-1)입니다. 기본 비균일 격자에서는 간격이
+뒤쪽으로 커집니다. 변경한 주파수에 맞춰 계산 deadline은 1/rate, OSQP
+제한시간은 그 75%로 설정합니다. 동일한 위치 노이즈 0.03 m, 조향 지연 목표
+100 ms(제어 tick 단위로 반올림하여 실제 적용값 출력), VESC 제한
+23250/4614 ≈ 5.04 m/s, 7p0 설정을 유지합니다. 계산시간과 deadline 초과는
+CPU/라이브러리 버전/부하에 따라 달라질 수 있습니다.
+
+기본 실행은 기존 c2fix 10랩 baseline 조건을 재현합니다. 결과에는 완료 여부,
+측정 랩타임, 횡오차, STOP, 계산시간 및 적용 옵션/의존성 버전이 JSON으로
+기록됩니다. 제한시간 내 요구 랩을 완료하지 못하면 partial JSON과 종료 코드
+2를 반환합니다. 결과 확인 없이 미완주를 성공으로 간주하지 않습니다.
+이 실험은 수치 시뮬레이션이며 실차 검증이나 ROS/RViz 주행을 대체하지 않습니다.
+실제 ROS 기반 시각 주행은 기존 `./sim.sh test0`를 사용합니다.
+이 실험 옵션은 ROS 실차 실행에 반영되지 않습니다.
+
 ## 로컬 GUI (권장)
 
 기존 ROS 2 환경이 설정된 **Jetson 또는 NUC**에서 새 폴더에 클론합니다. 기존 실차 폴더는 그대로 둡니다.

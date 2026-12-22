@@ -1,0 +1,5 @@
+# Offline test0 experiment only; ROS is not required.
+numpy>=1.23,<3
+scipy>=1.10,<2
+osqp>=1,<2
+PyYAML>=6,<7

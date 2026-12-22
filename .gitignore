@@ -69,3 +69,7 @@ venv/
 /debugfile/
 /.backup*/
 /upload_preparation/
+
+# Standalone test0 environment and generated experiment outputs
+/.venv-test0/
+/sim-results/
